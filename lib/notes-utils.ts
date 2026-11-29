@@ -451,11 +451,153 @@ export function extractNotesPlainText(
 }
 
 /**
+ * Checks whether notes text/HTML contains any matched `{...}` dialogue segment.
+ */
+export function hasCurlyDialogueMarkers(raw: string | null | undefined): boolean {
+  return /\{[\s\S]*?\}/.test(raw || "");
+}
+
+/**
+ * Wraps spoken dialogue text enclosed in `{...}` across DOM text nodes with
+ * `.cp-dialogue-highlight` / `.cp-dialogue-brace` spans for teleprompter contrast.
+ * Safely preserves formatting tags (`<strong>`, `<em>`, lists, multi-paragraph spans)
+ * and leaves unmatched `{` untouched.
+ */
+export function highlightDialogueBracesInHtml(rawHtml: string): {
+  html: string;
+  hasHighlights: boolean;
+} {
+  if (!rawHtml || !rawHtml.includes("{") || typeof DOMParser === "undefined") {
+    return { html: rawHtml, hasHighlights: false };
+  }
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${rawHtml}</div>`, "text/html");
+    const root = doc.body.firstElementChild;
+    if (!root) return { html: rawHtml, hasHighlights: false };
+
+    const textNodes: Text[] = [];
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let current = walker.nextNode();
+    while (current) {
+      if (current.nodeValue && current.nodeValue.length > 0) {
+        textNodes.push(current as Text);
+      }
+      current = walker.nextNode();
+    }
+
+    if (textNodes.length === 0) {
+      return { html: rawHtml, hasHighlights: false };
+    }
+
+    interface TextPos {
+      nodeIdx: number;
+      offset: number;
+    }
+    const ranges: { start: TextPos; end: TextPos }[] = [];
+    let depth = 0;
+    let activeStart: TextPos | null = null;
+
+    for (let ni = 0; ni < textNodes.length; ni++) {
+      const val = textNodes[ni].nodeValue || "";
+      for (let oi = 0; oi < val.length; oi++) {
+        const ch = val[oi];
+        if (ch === "{") {
+          if (depth === 0) {
+            activeStart = { nodeIdx: ni, offset: oi };
+          }
+          depth++;
+        } else if (ch === "}") {
+          if (depth > 0) {
+            depth--;
+            if (depth === 0 && activeStart) {
+              ranges.push({
+                start: activeStart,
+                end: { nodeIdx: ni, offset: oi },
+              });
+              activeStart = null;
+            }
+          }
+        }
+      }
+    }
+
+    if (ranges.length === 0) {
+      return { html: rawHtml, hasHighlights: false };
+    }
+
+    for (let ni = 0; ni < textNodes.length; ni++) {
+      const node = textNodes[ni];
+      const val = node.nodeValue || "";
+      const flags = new Uint8Array(val.length); // 0 = meta/plain, 1 = dialogue text, 2 = '{' or '}'
+
+      for (const r of ranges) {
+        if (ni < r.start.nodeIdx || ni > r.end.nodeIdx) continue;
+        const from = ni === r.start.nodeIdx ? r.start.offset : 0;
+        const to = ni === r.end.nodeIdx ? r.end.offset : val.length - 1;
+        for (let i = from; i <= to; i++) {
+          const isOuterBrace =
+            (ni === r.start.nodeIdx && i === r.start.offset) ||
+            (ni === r.end.nodeIdx && i === r.end.offset);
+          flags[i] = isOuterBrace ? 2 : 1;
+        }
+      }
+
+      let hasAny = false;
+      for (let i = 0; i < flags.length; i++) {
+        if (flags[i] !== 0) {
+          hasAny = true;
+          break;
+        }
+      }
+      if (!hasAny) continue;
+
+      const frag = doc.createDocumentFragment();
+      let cursor = 0;
+      while (cursor < val.length) {
+        const flag = flags[cursor];
+        let end = cursor + 1;
+        while (end < val.length && flags[end] === flag) end++;
+        const slice = val.slice(cursor, end);
+
+        if (flag === 0) {
+          frag.appendChild(doc.createTextNode(slice));
+        } else if (flag === 2) {
+          const brace = doc.createElement("span");
+          brace.className = "cp-dialogue-brace";
+          brace.textContent = slice;
+          frag.appendChild(brace);
+        } else {
+          const span = doc.createElement("span");
+          span.className = "cp-dialogue-highlight";
+          span.textContent = slice;
+          frag.appendChild(span);
+        }
+        cursor = end;
+      }
+
+      node.parentNode?.replaceChild(frag, node);
+    }
+
+    return { html: root.innerHTML, hasHighlights: true };
+  } catch {
+    return { html: rawHtml, hasHighlights: false };
+  }
+}
+
+/**
  * Extracts structured page paragraphs & sanitized rich HTML for the Teleprompter view.
  */
 export function extractNotesPagesForTeleprompter(
   raw: string | null | undefined
-): { pageId: string; pageTitle: string; paragraphs: string[]; contentHtml: string }[] {
+): {
+  pageId: string;
+  pageTitle: string;
+  paragraphs: string[];
+  contentHtml: string;
+  hasDialogueHighlights: boolean;
+}[] {
   const doc = parseNotesDocument(raw);
   return doc.pages
     .map((page) => {
@@ -466,14 +608,16 @@ export function extractNotesPagesForTeleprompter(
             .map((p) => p.trim())
             .filter(Boolean)
         : [];
-      const contentHtml = page.contentHtml
+      const sanitized = page.contentHtml
         ? sanitizeNotesHtml(page.contentHtml)
         : plainTextToHtml(text);
+      const highlighted = highlightDialogueBracesInHtml(sanitized);
       return {
         pageId: page.id,
         pageTitle: page.title,
         paragraphs,
-        contentHtml,
+        contentHtml: highlighted.html,
+        hasDialogueHighlights: highlighted.hasHighlights,
       };
     })
     .filter((p) => p.paragraphs.length > 0);

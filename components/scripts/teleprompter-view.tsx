@@ -615,28 +615,56 @@ export function TeleprompterView({
                   No script text found in Notes.
                 </div>
               ) : (
-                notesPages.map((page) => (
-                  <div
-                    key={page.pageId}
-                    className={`py-6 border-b rounded-2xl px-4 transition-colors ${palette.divider} ${palette.cardHover}`}
-                  >
-                    {notesPages.length > 1 && (
-                      <div
-                        className={`text-[11px] font-mono uppercase tracking-widest mb-3 select-none ${palette.accent}`}
-                      >
-                        {page.pageTitle}
-                      </div>
-                    )}
+                <>
+                  {notesPages.some((p) => p.hasDialogueHighlights) && (
                     <div
-                      className={`font-medium tracking-wide antialiased break-words space-y-4 [&_h1]:text-[1.4em] [&_h1]:font-extrabold [&_h1]:leading-tight [&_h2]:text-[1.22em] [&_h2]:font-bold [&_h2]:leading-tight [&_h3]:text-[1.1em] [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-8 [&_ol]:list-decimal [&_ol]:pl-8 [&_li]:my-1.5 [&_blockquote]:border-l-4 [&_blockquote]:pl-4 [&_blockquote]:italic [&_blockquote]:opacity-85 ${
-                        textAlign === "center"
-                          ? "[&_ul]:inline-block [&_ul]:text-left [&_ol]:inline-block [&_ol]:text-left"
-                          : ""
-                      }`}
-                      dangerouslySetInnerHTML={{ __html: page.contentHtml }}
-                    />
-                  </div>
-                ))
+                      className={`mb-4 px-4 flex flex-wrap items-center gap-3 text-[11px] font-mono select-none ${palette.muted}`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded font-semibold ${
+                            isDarkSurface
+                              ? "bg-emerald-500/25 text-white border-b-2 border-emerald-400/70"
+                              : "bg-amber-300/55 text-slate-950 border-b-2 border-amber-500/80"
+                          }`}
+                        >
+                          {"{Spoken Dialogue}"}
+                        </span>
+                      </span>
+                      <span>vs. Script Meta / Cues</span>
+                    </div>
+                  )}
+                  {notesPages.map((page) => {
+                    const dialogueHighlightClasses = page.hasDialogueHighlights
+                      ? isDarkSurface
+                        ? "text-slate-400/85 font-normal [&_.cp-dialogue-highlight]:text-white [&_.cp-dialogue-highlight]:font-semibold [&_.cp-dialogue-highlight]:bg-emerald-500/25 [&_.cp-dialogue-highlight]:border-b-2 [&_.cp-dialogue-highlight]:border-emerald-400/70 [&_.cp-dialogue-highlight]:rounded-sm [&_.cp-dialogue-highlight]:px-[3px] [&_.cp-dialogue-highlight]:py-0.5 [&_.cp-dialogue-highlight]:[box-decoration-break:clone] [&_.cp-dialogue-brace]:text-emerald-300/65 [&_.cp-dialogue-brace]:bg-emerald-500/20 [&_.cp-dialogue-brace]:text-[0.8em] [&_.cp-dialogue-brace]:font-mono [&_.cp-dialogue-brace]:px-0.5 [&_.cp-dialogue-brace]:rounded-sm"
+                        : "text-slate-500 font-normal [&_.cp-dialogue-highlight]:text-slate-950 [&_.cp-dialogue-highlight]:font-semibold [&_.cp-dialogue-highlight]:bg-amber-300/55 [&_.cp-dialogue-highlight]:border-b-2 [&_.cp-dialogue-highlight]:border-amber-500/80 [&_.cp-dialogue-highlight]:rounded-sm [&_.cp-dialogue-highlight]:px-[3px] [&_.cp-dialogue-highlight]:py-0.5 [&_.cp-dialogue-highlight]:[box-decoration-break:clone] [&_.cp-dialogue-brace]:text-amber-700/70 [&_.cp-dialogue-brace]:bg-amber-300/45 [&_.cp-dialogue-brace]:text-[0.8em] [&_.cp-dialogue-brace]:font-mono [&_.cp-dialogue-brace]:px-0.5 [&_.cp-dialogue-brace]:rounded-sm"
+                      : "font-medium";
+
+                    return (
+                      <div
+                        key={page.pageId}
+                        className={`py-6 border-b rounded-2xl px-4 transition-colors ${palette.divider} ${palette.cardHover}`}
+                      >
+                        {notesPages.length > 1 && (
+                          <div
+                            className={`text-[11px] font-mono uppercase tracking-widest mb-3 select-none ${palette.accent}`}
+                          >
+                            {page.pageTitle}
+                          </div>
+                        )}
+                        <div
+                          className={`tracking-wide antialiased break-words space-y-4 ${dialogueHighlightClasses} [&_h1]:text-[1.4em] [&_h1]:font-extrabold [&_h1]:leading-tight [&_h2]:text-[1.22em] [&_h2]:font-bold [&_h2]:leading-tight [&_h3]:text-[1.1em] [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-8 [&_ol]:list-decimal [&_ol]:pl-8 [&_li]:my-1.5 [&_blockquote]:border-l-4 [&_blockquote]:pl-4 [&_blockquote]:italic [&_blockquote]:opacity-85 ${
+                            textAlign === "center"
+                              ? "[&_ul]:inline-block [&_ul]:text-left [&_ol]:inline-block [&_ol]:text-left"
+                              : ""
+                          }`}
+                          dangerouslySetInnerHTML={{ __html: page.contentHtml }}
+                        />
+                      </div>
+                    );
+                  })}
+                </>
               )
             ) : renderedDialogueRows.length === 0 ? (
               <div className={`italic py-16 text-xl text-center ${palette.muted}`}>
