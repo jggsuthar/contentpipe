@@ -72,7 +72,7 @@ export async function GET(req: NextRequest) {
     if (!isCreator) {
       const assigned = userProfile?.assignedContentTypes || [];
       if (!assigned.includes("ALL")) {
-        allowedContentTypes = allContentTypes.filter((t) =>
+        allowedContentTypes = enrichedContentTypes.filter((t) =>
           assigned.includes(t.id) || assigned.includes(t.name)
         );
       }
