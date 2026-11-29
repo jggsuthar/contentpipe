@@ -1252,36 +1252,102 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     );
   };
 
-  // Handler: Swap Slots
+  // Handler: Swap Slots (Optimistic 0ms + Queue + Full Dual Timeline Recompute)
   const handleSwapSlots = async (sourceRow: MatrixRowItem, targetRow: MatrixRowItem) => {
-    const { seriesId } = resolveRowSeriesContext(sourceRow);
+    if (sourceRow.id === targetRow.id) return;
+    const { seriesId, seriesConfig, brandId } = resolveRowSeriesContext(sourceRow);
     const targetCtx = resolveRowSeriesContext(targetRow);
     if (!seriesId || (targetCtx.seriesId && seriesId !== targetCtx.seriesId)) return;
 
-    try {
-      const res = await fetch("/api/tracker/swap", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          source_item_id: resolveItemId(sourceRow.id),
-          target_item_id: resolveItemId(targetRow.id),
-          target_publish_date: targetRow.publish_date,
-          content_type_id: seriesId,
-        }),
-      });
+    const srcResolved = resolveItemId(sourceRow.id);
+    const tgtResolved = resolveItemId(targetRow.id);
+    const isSrcPlaceholder = srcResolved.startsWith("placeholder_");
+    const isTgtPlaceholder = tgtResolved.startsWith("placeholder_");
 
-      if (res.ok) {
-        await fetchTrackerData(
-          isUnifiedView ? "all" : seriesId,
-          horizonMonths,
-          currentView,
-          isUnifiedView ? selectedBrandId : sourceRow.brand_id || activeBrand?.id,
-          { silent: true }
-        );
+    // If both are non-DB empty cadence placeholders, nothing changes
+    if (isSrcPlaceholder && isTgtPlaceholder) return;
+
+    const srcDateKey = new Date(sourceRow.publish_date).toISOString().split("T")[0];
+    const tgtDateKey = new Date(targetRow.publish_date).toISOString().split("T")[0];
+
+    // 1. Instant 0ms Optimistic Swap: exchange publish slot metadata (publish_date,
+    //    cadence_match, is_manual_publish_date, task_target_dates) cleanly between rows
+    applyRowsUpdate((prev) =>
+      prev.map((r) => {
+        const rid = resolveItemId(r.id);
+        if (r.id === sourceRow.id || rid === srcResolved) {
+          const updated: MatrixRowItem = {
+            ...r,
+            id: isSrcPlaceholder ? `placeholder_${seriesId}_${tgtDateKey}` : r.id,
+            publish_date: targetRow.publish_date,
+            is_manual_publish_date: targetRow.is_manual_publish_date,
+            cadence_match: targetRow.cadence_match,
+            task_target_dates: targetRow.task_target_dates,
+            task_instances: (r.task_instances || []).map((ti) => {
+              const dates = targetRow.task_target_dates?.[ti.task_name.toLowerCase()];
+              return {
+                ...ti,
+                target_date_worst_case: dates ? dates.worst_case : ti.target_date_worst_case,
+                target_date_team: dates ? dates.team : ti.target_date_team,
+                target_date_team_1st: dates ? dates.team_1st : ti.target_date_team_1st,
+                target_date_team_final: dates ? dates.team_final : ti.target_date_team_final,
+              };
+            }),
+          };
+          return seriesConfig ? recomputeRowDerivedState(updated, seriesConfig) : updated;
+        }
+        if (r.id === targetRow.id || rid === tgtResolved) {
+          const updated: MatrixRowItem = {
+            ...r,
+            id: isTgtPlaceholder ? `placeholder_${seriesId}_${srcDateKey}` : r.id,
+            publish_date: sourceRow.publish_date,
+            is_manual_publish_date: sourceRow.is_manual_publish_date,
+            cadence_match: sourceRow.cadence_match,
+            task_target_dates: sourceRow.task_target_dates,
+            task_instances: (r.task_instances || []).map((ti) => {
+              const dates = sourceRow.task_target_dates?.[ti.task_name.toLowerCase()];
+              return {
+                ...ti,
+                target_date_worst_case: dates ? dates.worst_case : ti.target_date_worst_case,
+                target_date_team: dates ? dates.team : ti.target_date_team,
+                target_date_team_1st: dates ? dates.team_1st : ti.target_date_team_1st,
+                target_date_team_final: dates ? dates.team_final : ti.target_date_team_final,
+              };
+            }),
+          };
+          return seriesConfig ? recomputeRowDerivedState(updated, seriesConfig) : updated;
+        }
+        return r;
+      })
+    );
+
+    // 2. Persist asynchronously via FIFO queue (reconciles once mutations drain)
+    const primaryQueueKey = !isSrcPlaceholder ? sourceRow.id : targetRow.id;
+    enqueueRowMutation(
+      primaryQueueKey,
+      seriesId,
+      horizonMonths,
+      currentView,
+      brandId,
+      async () => {
+        const res = await fetch("/api/tracker/swap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source_item_id: resolveItemId(sourceRow.id),
+            source_publish_date: sourceRow.publish_date,
+            target_item_id: resolveItemId(targetRow.id),
+            target_publish_date: targetRow.publish_date,
+            content_type_id: seriesId,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, error: data.error || "Failed to swap slots" };
+        }
+        return { ok: true };
       }
-    } catch (err) {
-      console.error("Error swapping slots:", err);
-    }
+    );
   };
 
   // Handler: Toggle Action Item (Optimistic 0ms + Queue)

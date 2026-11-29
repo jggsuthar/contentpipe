@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
@@ -207,6 +207,25 @@ export function MatrixTable({
 
   // Swapping states
   const [selectedForSwap, setSelectedForSwap] = useState<MatrixRowItem | null>(null);
+  const [recentlySwappedIds, setRecentlySwappedIds] = useState<string[]>([]);
+  const swapFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!selectedForSwap) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedForSwap(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectedForSwap]);
+
+  useEffect(() => {
+    return () => {
+      if (swapFlashTimerRef.current) clearTimeout(swapFlashTimerRef.current);
+    };
+  }, []);
 
   // Action Items popover state
   const [activeActionItemRow, setActiveActionItemRow] = useState<MatrixRowItem | null>(null);
@@ -405,26 +424,83 @@ export function MatrixTable({
     }
   };
 
-  const handleSwapClick = async (row: MatrixRowItem) => {
+  const getSwapRowState = (row: MatrixRowItem) => {
+    const isSelectedSwap = selectedForSwap?.id === row.id;
+    const isSameSeries =
+      !selectedForSwap?.series_id ||
+      !row.series_id ||
+      selectedForSwap.series_id === row.series_id;
+    const isSameArchiveBucket =
+      !selectedForSwap || Boolean(selectedForSwap.is_archived) === Boolean(row.is_archived);
+    const isBothEmptySlots =
+      Boolean(selectedForSwap) &&
+      !isSelectedSwap &&
+      !selectedForSwap!.title &&
+      !row.title &&
+      selectedForSwap!.id.startsWith("placeholder_") &&
+      row.id.startsWith("placeholder_");
+    const isSwapIncompatible =
+      Boolean(selectedForSwap) &&
+      !isSelectedSwap &&
+      (!isSameSeries || !isSameArchiveBucket || isBothEmptySlots);
+    const isSwapTargetCandidate =
+      Boolean(selectedForSwap) && !isSelectedSwap && !isSwapIncompatible;
+    const isRecentlySwapped = recentlySwappedIds.includes(row.id);
+
+    return {
+      isSelectedSwap,
+      isSwapIncompatible,
+      isSwapTargetCandidate,
+      isRecentlySwapped,
+    };
+  };
+
+  const handleSwapClick = (row: MatrixRowItem) => {
     if (!selectedForSwap) {
+      setValidationError(null);
       setSelectedForSwap(row);
-    } else {
-      if (selectedForSwap.id === row.id) {
-        setSelectedForSwap(null);
-      } else if (
-        selectedForSwap.series_id &&
-        row.series_id &&
-        selectedForSwap.series_id !== row.series_id
-      ) {
-        setValidationError(
-          `Swap is restricted to slots within the same Content Series (${selectedForSwap.series_name || "Selected"} vs ${row.series_name || "Target"}).`
-        );
-        setSelectedForSwap(null);
-      } else {
-        await onSwapSlots(selectedForSwap, row);
-        setSelectedForSwap(null);
-      }
+      return;
     }
+
+    if (selectedForSwap.id === row.id) {
+      setSelectedForSwap(null);
+      return;
+    }
+
+    if (
+      selectedForSwap.series_id &&
+      row.series_id &&
+      selectedForSwap.series_id !== row.series_id
+    ) {
+      setValidationError(
+        `Swap is restricted to slots within the same Content Series (${selectedForSwap.series_name || "Selected"} vs ${row.series_name || "Target"}).`
+      );
+      setSelectedForSwap(null);
+      return;
+    }
+
+    if (Boolean(selectedForSwap.is_archived) !== Boolean(row.is_archived)) {
+      setValidationError("Cannot swap an active slot with an archived item.");
+      setSelectedForSwap(null);
+      return;
+    }
+
+    const source = selectedForSwap;
+    setSelectedForSwap(null);
+
+    const srcDateKey = new Date(source.publish_date).toISOString().split("T")[0];
+    const tgtDateKey = new Date(row.publish_date).toISOString().split("T")[0];
+    const flashIds = [source.id, row.id];
+    if (source.series_id) flashIds.push(`placeholder_${source.series_id}_${tgtDateKey}`);
+    if (row.series_id) flashIds.push(`placeholder_${row.series_id}_${srcDateKey}`);
+
+    setRecentlySwappedIds(flashIds);
+    if (swapFlashTimerRef.current) clearTimeout(swapFlashTimerRef.current);
+    swapFlashTimerRef.current = setTimeout(() => {
+      setRecentlySwappedIds([]);
+    }, 900);
+
+    void onSwapSlots(source, row);
   };
 
   const handleCreateActionItem = async (row: MatrixRowItem) => {
@@ -1243,13 +1319,13 @@ export function MatrixTable({
       {selectedForSwap && (
         <div className="hidden md:flex sticky top-0 z-30 bg-primary/15 border-b border-primary/35 px-4 py-2 items-center justify-between text-xs font-mono backdrop-blur-xs">
           <div className="flex items-center gap-2">
-            <ArrowLeftRight className="w-3.5 h-3.5 text-primary" />
+            <ArrowLeftRight className="w-3.5 h-3.5 text-primary animate-pulse" />
             <span>
               Swapping{" "}
               <strong className="text-primary">
-                {selectedForSwap.unique_content_id || "Open Slot"}
+                {selectedForSwap.title || selectedForSwap.unique_content_id || "Open Slot"}
               </strong>
-              {selectedForSwap.series_name ? ` (${selectedForSwap.series_name})` : ""} — click Swap on another row in the same series
+              {selectedForSwap.series_name ? ` (${selectedForSwap.series_name})` : ""} — click a highlighted Swap button to move instantly, or press Esc
             </span>
           </div>
           <button
@@ -1257,7 +1333,7 @@ export function MatrixTable({
             onClick={() => setSelectedForSwap(null)}
             className="px-2.5 py-0.5 rounded-lg bg-background/80 border border-border text-[11px] font-semibold hover:bg-muted cursor-pointer"
           >
-            Cancel Swap
+            Cancel (Esc)
           </button>
         </div>
       )}
@@ -1299,12 +1375,12 @@ export function MatrixTable({
           {(() => {
             const renderMobileCard = (row: MatrixRowItem) => {
             const isEmptyPlaceholder = !row.title;
-            const isSelectedSwap = selectedForSwap?.id === row.id;
-            const isSwapIncompatible =
-              Boolean(selectedForSwap) &&
-              Boolean(selectedForSwap?.series_id) &&
-              Boolean(row.series_id) &&
-              selectedForSwap?.series_id !== row.series_id;
+            const {
+              isSelectedSwap,
+              isSwapIncompatible,
+              isSwapTargetCandidate,
+              isRecentlySwapped,
+            } = getSwapRowState(row);
             const isEditing = editingTitleRowId === row.id;
             const isSaving = savingRowId === row.id;
             const rowTitleAccess = getRowTitleAccess(row);
@@ -1343,9 +1419,11 @@ export function MatrixTable({
             return (
               <div
                 key={row.id}
-                className={`p-3.5 rounded-2xl glass-subtle border space-y-2.5 transition-all ${
+                className={`p-3.5 rounded-2xl glass-subtle border space-y-2.5 transition-all duration-300 ${
                   isSelectedSwap
                     ? "border-primary ring-2 ring-primary/35 bg-primary/5"
+                    : isRecentlySwapped
+                    ? "border-emerald-400/70 ring-2 ring-emerald-400/35 bg-emerald-500/10"
                     : isSwapIncompatible
                     ? "border-border/50 opacity-45"
                     : isEmptyPlaceholder
@@ -1432,14 +1510,18 @@ export function MatrixTable({
                           ? "opacity-25 cursor-not-allowed text-muted-foreground"
                           : isSelectedSwap
                           ? "bg-primary text-primary-foreground shadow-xs cursor-pointer"
+                          : isSwapTargetCandidate
+                          ? "bg-primary/12 text-primary ring-1 ring-primary/45 hover:bg-primary hover:text-primary-foreground cursor-pointer"
                           : "text-muted-foreground hover:text-foreground hover:bg-muted/70 cursor-pointer"
                       }`}
                       aria-label="Swap slot"
                       title={
                         isSwapIncompatible
-                          ? "Swap restricted to same Content Series"
+                          ? "Incompatible slot for swapping"
                           : isSelectedSwap
                           ? "Cancel swap"
+                          : isSwapTargetCandidate
+                          ? `Swap with ${selectedForSwap?.title || selectedForSwap?.unique_content_id || "selected slot"}`
                           : "Swap slot"
                       }
                     >
@@ -1967,12 +2049,12 @@ export function MatrixTable({
             {(() => {
               const renderDesktopRow = (row: MatrixRowItem) => {
               const isEmptyPlaceholder = !row.title;
-              const isSelectedSwap = selectedForSwap?.id === row.id;
-              const isSwapIncompatible =
-                Boolean(selectedForSwap) &&
-                Boolean(selectedForSwap?.series_id) &&
-                Boolean(row.series_id) &&
-                selectedForSwap?.series_id !== row.series_id;
+              const {
+                isSelectedSwap,
+                isSwapIncompatible,
+                isSwapTargetCandidate,
+                isRecentlySwapped,
+              } = getSwapRowState(row);
 
               const isEditing = editingTitleRowId === row.id;
               const isSaving = savingRowId === row.id;
@@ -1994,11 +2076,15 @@ export function MatrixTable({
               return (
                 <tr
                   key={row.id}
-                  className={`transition-colors border-b border-border/60 ${
+                  className={`transition-colors duration-300 border-b border-border/60 ${
                     isSelectedSwap
                       ? "bg-primary/10 border-2 border-primary"
+                      : isRecentlySwapped
+                      ? "bg-emerald-500/12"
                       : isSwapIncompatible
                       ? "opacity-40"
+                      : isSwapTargetCandidate
+                      ? "hover:bg-primary/5"
                       : isEmptyPlaceholder
                       ? "opacity-85 hover:bg-muted/30"
                       : "hover:bg-muted/20"
@@ -2015,15 +2101,17 @@ export function MatrixTable({
                           ? "opacity-25 cursor-not-allowed text-muted-foreground"
                           : isSelectedSwap
                           ? "bg-primary text-primary-foreground font-bold shadow-sm cursor-pointer"
+                          : isSwapTargetCandidate
+                          ? "bg-primary/12 text-primary ring-1 ring-primary/45 hover:bg-primary hover:text-primary-foreground shadow-xs cursor-pointer"
                           : "text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
                       }`}
                       title={
                         isSwapIncompatible
-                          ? "Swap is restricted to the same Content Series"
+                          ? "Incompatible slot for swapping"
                           : selectedForSwap
                           ? isSelectedSwap
-                            ? "Cancel swap"
-                            : `Swap with ${selectedForSwap.unique_content_id || "selected slot"}`
+                            ? "Cancel swap (Esc)"
+                            : `Swap with ${selectedForSwap.title || selectedForSwap.unique_content_id || "selected slot"}`
                           : "Select slot to move / swap"
                       }
                     >
