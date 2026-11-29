@@ -28,6 +28,7 @@ import {
   Bookmark,
   BookmarkPlus,
   RotateCcw,
+  Trash2,
 } from "lucide-react";
 import { TaskStatus } from "@/types/database";
 import {
@@ -289,6 +290,9 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
   const [activeSavedViewId, setActiveSavedViewId] = useState<string | null>(null);
   const [isSaveViewOpen, setIsSaveViewOpen] = useState(false);
   const [newViewName, setNewViewName] = useState("");
+  const [pendingDeleteSavedView, setPendingDeleteSavedView] =
+    useState<SavedTrackerView | null>(null);
+  const [deleteSavedViewStep, setDeleteSavedViewStep] = useState<1 | 2>(1);
 
   useEffect(() => {
     setSavedViews(loadSavedTrackerViews());
@@ -1888,14 +1892,38 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     handleApplySavedViewScope(view.brandScope, view.seriesScope, view.viewMode);
   };
 
-  const handleDeleteSavedView = (e: React.MouseEvent, id: string) => {
+  const requestDeleteSavedView = (e: React.MouseEvent, view: SavedTrackerView) => {
     e.stopPropagation();
+    setPendingDeleteSavedView(view);
+    setDeleteSavedViewStep(1);
+  };
+
+  const closeDeleteSavedViewModal = () => {
+    setPendingDeleteSavedView(null);
+    setDeleteSavedViewStep(1);
+  };
+
+  useEffect(() => {
+    if (!pendingDeleteSavedView) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        closeDeleteSavedViewModal();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [pendingDeleteSavedView]);
+
+  const confirmDeleteSavedView = () => {
+    if (!pendingDeleteSavedView) return;
+    const id = pendingDeleteSavedView.id;
     const next = savedViews.filter((v) => v.id !== id);
     setSavedViews(next);
     saveTrackerViews(next);
     if (activeSavedViewId === id) {
       setActiveSavedViewId(null);
     }
+    closeDeleteSavedViewModal();
   };
 
   const resetAllViewsAndFilters = () => {
@@ -1958,7 +1986,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
                   <span className="max-w-[120px] truncate">{sv.name}</span>
                   <button
                     type="button"
-                    onClick={(e) => handleDeleteSavedView(e, sv.id)}
+                    onClick={(e) => requestDeleteSavedView(e, sv)}
                     className={`p-0.5 rounded-full transition-opacity cursor-pointer ${
                       isActive
                         ? "hover:bg-black/20 text-primary-foreground/85"
@@ -2546,6 +2574,131 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
             }}
           />
         </>
+      )}
+
+      {/* Double Confirmation Modal before deleting a Preset Saved View */}
+      {pendingDeleteSavedView && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={closeDeleteSavedViewModal}
+        >
+          <div
+            className="w-full max-w-md glass-floating rounded-2xl border border-border shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-destructive/15 text-destructive border border-destructive/30">
+                  {deleteSavedViewStep === 1 ? (
+                    <AlertTriangle className="w-4 h-4" />
+                  ) : (
+                    <Trash2 className="w-4 h-4" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-foreground">
+                    {deleteSavedViewStep === 1
+                      ? "Delete Saved View?"
+                      : "Final Confirmation Required"}
+                  </h3>
+                  <p className="text-[11px] font-mono text-muted-foreground">
+                    Confirmation Step {deleteSavedViewStep} of 2
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeleteSavedViewModal}
+                className="p-1 rounded-lg hover:bg-muted text-muted-foreground cursor-pointer"
+                aria-label="Close confirmation"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {deleteSavedViewStep === 1 ? (
+              <div className="space-y-2.5 text-xs text-muted-foreground">
+                <p>
+                  You are about to remove the preset view{" "}
+                  <strong className="text-foreground">
+                    &ldquo;{pendingDeleteSavedView.name}&rdquo;
+                  </strong>
+                  .
+                </p>
+                <div className="p-3 rounded-xl bg-muted/50 border border-border/70 font-mono text-[11px] space-y-1">
+                  <div>
+                    <span className="text-muted-foreground">Tab: </span>
+                    <span className="text-foreground capitalize">
+                      {pendingDeleteSavedView.viewMode}
+                    </span>
+                    {pendingDeleteSavedView.groupBy && pendingDeleteSavedView.groupBy !== "none" && (
+                      <>
+                        <span className="text-muted-foreground"> • Group: </span>
+                        <span className="text-foreground capitalize">
+                          {pendingDeleteSavedView.groupBy}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {pendingDeleteSavedView.searchQuery && (
+                    <div className="truncate">
+                      <span className="text-muted-foreground">Search: </span>
+                      <span className="text-foreground">
+                        &ldquo;{pendingDeleteSavedView.searchQuery}&rdquo;
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/30 text-xs space-y-1.5">
+                <p className="font-semibold text-destructive">
+                  Confirm permanent deletion of &ldquo;{pendingDeleteSavedView.name}&rdquo;
+                </p>
+                <p className="text-muted-foreground">
+                  This removes the preset shortcut from your Saved Views bar. You will need to
+                  reconfigure and save it again if you want it back.
+                </p>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              {deleteSavedViewStep === 2 && (
+                <button
+                  type="button"
+                  onClick={() => setDeleteSavedViewStep(1)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold text-muted-foreground hover:bg-muted cursor-pointer"
+                >
+                  Back
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={closeDeleteSavedViewModal}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-border bg-background/70 hover:bg-muted text-foreground cursor-pointer"
+              >
+                Cancel
+              </button>
+              {deleteSavedViewStep === 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setDeleteSavedViewStep(2)}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-500 text-black hover:bg-amber-400 cursor-pointer"
+                >
+                  Continue (1/2)
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={confirmDeleteSavedView}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-destructive text-destructive-foreground hover:bg-destructive/90 cursor-pointer"
+                >
+                  Delete Preset (2/2)
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

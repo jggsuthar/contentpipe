@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowUp, ArrowDown, ArrowUpDown, Filter, X } from "lucide-react";
 import { SortColumnKey, SortRule } from "@/lib/unified-tracker";
 
@@ -32,20 +33,77 @@ export function MatrixColumnHeader({
   darkTextHeader = false,
 }: MatrixColumnHeaderProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const filterButtonRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [popoverCoords, setPopoverCoords] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
 
   const ruleIndex = sortRules.findIndex((r) => r.key === sortKey);
   const activeRule = ruleIndex >= 0 ? sortRules[ruleIndex] : null;
   const sortOrderNumber = sortRules.length > 1 && ruleIndex >= 0 ? ruleIndex + 1 : null;
 
+  const updatePopoverPosition = useCallback(() => {
+    const anchor = filterButtonRef.current ?? wrapperRef.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const VIEWPORT_PADDING = 12;
+    const POPOVER_WIDTH = 264;
+    const width = Math.min(POPOVER_WIDTH, vw - VIEWPORT_PADDING * 2);
+
+    // Open rightward when left-aligned or near the left edge of the viewport; clamp within screen bounds
+    const preferredLeft =
+      align === "left" || rect.left < POPOVER_WIDTH ? rect.left : rect.right - width;
+    const left = Math.max(
+      VIEWPORT_PADDING,
+      Math.min(preferredLeft, vw - width - VIEWPORT_PADDING)
+    );
+    const top = Math.max(VIEWPORT_PADDING, Math.min(rect.bottom + 8, vh - 180));
+    const maxHeight = Math.max(160, vh - top - VIEWPORT_PADDING);
+
+    setPopoverCoords({ top, left, width, maxHeight });
+  }, [align]);
+
+  useLayoutEffect(() => {
+    if (!isFilterOpen) {
+      setPopoverCoords(null);
+      return;
+    }
+    updatePopoverPosition();
+    window.addEventListener("resize", updatePopoverPosition);
+    window.addEventListener("scroll", updatePopoverPosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePopoverPosition);
+      window.removeEventListener("scroll", updatePopoverPosition, true);
+    };
+  }, [isFilterOpen, updatePopoverPosition]);
+
   useEffect(() => {
     if (!isFilterOpen || !onCloseFilter) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inTrigger = Boolean(wrapperRef.current?.contains(target));
+      const inPopover = Boolean(popoverRef.current?.contains(target));
+      if (!inTrigger && !inPopover) {
+        onCloseFilter();
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
         onCloseFilter();
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [isFilterOpen, onCloseFilter]);
 
   return (
@@ -106,6 +164,7 @@ export function MatrixColumnHeader({
 
       {onToggleFilterOpen && filterPopover && (
         <button
+          ref={filterButtonRef}
           type="button"
           onClick={(e) => {
             e.stopPropagation();
@@ -127,24 +186,36 @@ export function MatrixColumnHeader({
         </button>
       )}
 
-      {isFilterOpen && filterPopover && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-24 sm:top-full sm:mt-2 sm:w-64 glass-floating rounded-2xl border border-border p-3 shadow-2xl z-50 text-left font-sans normal-case tracking-normal text-foreground"
-        >
-          {onCloseFilter && (
-            <button
-              type="button"
-              onClick={onCloseFilter}
-              className="sm:hidden absolute top-2.5 right-2.5 p-1 rounded-lg hover:bg-muted text-muted-foreground"
-              aria-label="Close filter"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {filterPopover}
-        </div>
-      )}
+      {typeof document !== "undefined" &&
+        isFilterOpen &&
+        filterPopover &&
+        popoverCoords &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              top: popoverCoords.top,
+              left: popoverCoords.left,
+              width: popoverCoords.width,
+              maxHeight: popoverCoords.maxHeight,
+            }}
+            className="fixed glass-floating rounded-2xl border border-border p-3 shadow-2xl z-[70] text-left font-sans normal-case tracking-normal text-foreground overflow-y-auto"
+          >
+            {onCloseFilter && (
+              <button
+                type="button"
+                onClick={onCloseFilter}
+                className="sm:hidden absolute top-2.5 right-2.5 p-1 rounded-lg hover:bg-muted text-muted-foreground"
+                aria-label="Close filter"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {filterPopover}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
