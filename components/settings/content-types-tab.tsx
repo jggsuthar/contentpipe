@@ -31,10 +31,12 @@ import {
 } from "lucide-react";
 import { getRoleConfigForContentType } from "@/lib/permissions";
 import { PublishDatesOrganizerModal } from "@/components/tracker/publish-dates-organizer-modal";
+import { SeriesIcon, SeriesIconPicker } from "@/components/series-icon";
 import {
   getSessionCache,
   hydrateSessionCacheFromStorage,
   setSessionCache,
+  removeSessionCache,
 } from "@/lib/session-cache";
 
 const SETTINGS_SERIES_CACHE_KEY = "settings:content-types";
@@ -188,6 +190,7 @@ interface ContentTypeItem {
     color: string | null;
   } | null;
   name: string;
+  icon?: string | null;
   prefix: string | null;
   suffix: string | null;
   id_generation_type: "sequential" | "date_counter";
@@ -553,6 +556,7 @@ export function ContentTypesTab() {
   // Content Series Form State
   const [typeBrandId, setTypeBrandId] = useState("");
   const [typeName, setTypeName] = useState("");
+  const [typeIcon, setTypeIcon] = useState<string | null>(null);
   const [typePrefix, setTypePrefix] = useState("");
   const [typeSuffix, setTypeSuffix] = useState("");
   const [typeCadence, setTypeCadence] = useState<
@@ -872,6 +876,7 @@ export function ContentTypesTab() {
         body: JSON.stringify({
           brand_id: targetBrandId,
           name: typeName.trim(),
+          icon: typeIcon,
           prefix: typePrefix.trim() || null,
           suffix: typeSuffix.trim() || null,
           cadence_type: typeCadence,
@@ -886,6 +891,7 @@ export function ContentTypesTab() {
         return;
       }
 
+      removeSessionCache("tracker:", true);
       setIsNewTypeModalOpen(false);
       resetTypeForm();
       await fetchContentTypes(data.brand_id || targetBrandId || null, data.id, { silent: true });
@@ -913,6 +919,7 @@ export function ContentTypesTab() {
         body: JSON.stringify({
           brand_id: targetBrandId,
           name: typeName.trim(),
+          icon: typeIcon,
           prefix: typePrefix.trim() || null,
           suffix: typeSuffix.trim() || null,
           cadence_type: typeCadence,
@@ -927,6 +934,7 @@ export function ContentTypesTab() {
         return;
       }
 
+      removeSessionCache("tracker:", true);
       setIsEditTypeModalOpen(false);
       const updatedTarget = {
         ...selectedType,
@@ -1499,6 +1507,7 @@ export function ContentTypesTab() {
   const resetTypeForm = () => {
     setTypeBrandId(selectedBrand?.id || brands[0]?.id || "");
     setTypeName("");
+    setTypeIcon(null);
     setTypePrefix("");
     setTypeSuffix("");
     setTypeCadence("weekly");
@@ -1510,6 +1519,7 @@ export function ContentTypesTab() {
   const openEditModal = (type: ContentTypeItem) => {
     setTypeBrandId(type.brand_id || selectedBrand?.id || brands[0]?.id || "");
     setTypeName(type.name);
+    setTypeIcon(type.icon || null);
     setTypePrefix(type.prefix || "");
     setTypeSuffix(type.suffix || "");
     setTypeCadence(type.cadence_type);
@@ -1674,6 +1684,13 @@ export function ContentTypesTab() {
                         : "bg-background/70 hover:bg-muted text-foreground border-border"
                     }`}
                   >
+                    <span>
+                      <SeriesIcon
+                        icon={t.icon}
+                        brandColor={isSelected ? "#ffffff" : selectedBrand?.color}
+                        className="w-3.5 h-3.5"
+                      />
+                    </span>
                     <span>{t.name}</span>
                     {(t.prefix || t.suffix) && (
                       <span
@@ -1748,8 +1765,13 @@ export function ContentTypesTab() {
                     <span>{selectedBrand.name}</span>
                   </span>
                 )}
-                <h2 className="text-xl font-bold tracking-tight text-foreground">
-                  {selectedType.name}
+                <h2 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
+                  <SeriesIcon
+                    icon={selectedType.icon}
+                    brandColor={selectedBrand?.color}
+                    className="w-5 h-5"
+                  />
+                  <span>{selectedType.name}</span>
                 </h2>
                 <span className="px-2 py-0.5 rounded-lg text-[10px] font-mono bg-muted border border-border text-muted-foreground">
                   ID: {selectedType.prefix || "—"}001{selectedType.suffix || ""}
@@ -2788,7 +2810,7 @@ export function ContentTypesTab() {
       {/* ------------------------------------------------------------- */}
       {isNewTypeModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="glass-floating w-full max-w-lg p-6 rounded-2xl relative border border-border">
+          <div className="glass-floating w-full max-w-lg max-h-[90dvh] overflow-y-auto p-6 rounded-2xl relative border border-border">
             <button
               onClick={() => setIsNewTypeModalOpen(false)}
               className="absolute top-4 right-4 text-muted-foreground hover:text-foreground cursor-pointer"
@@ -2837,6 +2859,14 @@ export function ContentTypesTab() {
                   className="w-full h-9 px-3 rounded-xl bg-background border border-border focus:outline-none focus:border-primary"
                 />
               </div>
+
+              <SeriesIconPicker
+                value={typeIcon}
+                onChange={setTypeIcon}
+                brandColor={
+                  brands.find((b) => b.id === typeBrandId)?.color || selectedBrand?.color
+                }
+              />
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -2907,7 +2937,7 @@ export function ContentTypesTab() {
       {/* ------------------------------------------------------------- */}
       {isEditTypeModalOpen && selectedType && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="glass-floating w-full max-w-lg p-6 rounded-2xl relative border border-border">
+          <div className="glass-floating w-full max-w-lg max-h-[90dvh] overflow-y-auto p-6 rounded-2xl relative border border-border">
             <button
               onClick={() => setIsEditTypeModalOpen(false)}
               className="absolute top-4 right-4 text-muted-foreground hover:text-foreground cursor-pointer"
@@ -2954,6 +2984,14 @@ export function ContentTypesTab() {
                   className="w-full h-9 px-3 rounded-xl bg-background border border-border focus:outline-none focus:border-primary"
                 />
               </div>
+
+              <SeriesIconPicker
+                value={typeIcon}
+                onChange={setTypeIcon}
+                brandColor={
+                  brands.find((b) => b.id === typeBrandId)?.color || selectedBrand?.color
+                }
+              />
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

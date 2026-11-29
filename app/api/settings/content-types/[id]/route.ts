@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { verifyPermission } from "@/lib/api-guard";
 import { ensureDefaultBrandAndBackfill } from "@/lib/brand-helpers";
+import {
+  getSeriesIconsMap,
+  normalizeIconValue,
+  saveSeriesIcon,
+} from "@/lib/series-icon-db";
 
 async function handleUpdate(
   req: NextRequest,
@@ -28,6 +33,7 @@ async function handleUpdate(
     const {
       brand_id,
       name,
+      icon,
       prefix,
       suffix,
       id_generation_type,
@@ -157,8 +163,18 @@ async function handleUpdate(
       },
     });
 
+    let resolvedIcon: string | null = (updated as any).icon ?? null;
+    if (icon !== undefined) {
+      resolvedIcon = normalizeIconValue(icon);
+      await saveSeriesIcon(id, resolvedIcon);
+    } else if (resolvedIcon === null) {
+      const iconMap = await getSeriesIconsMap();
+      resolvedIcon = iconMap.get(id) ?? null;
+    }
+
     return NextResponse.json({
       ...updated,
+      icon: resolvedIcon,
       upload_days: JSON.parse(updated.upload_days || "[]"),
       script_default_columns: updated.script_default_columns
         ? JSON.parse(updated.script_default_columns)
@@ -167,10 +183,10 @@ async function handleUpdate(
         ? JSON.parse(updated.default_folder_architecture)
         : [{ id: "fld_raw", name: "Raw_Footage", parent_id: null }],
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error("Error updating content series:", error);
     return NextResponse.json(
-      { error: "Failed to update content series" },
+      { error: error?.message ? `Failed to update content series: ${error.message}` : "Failed to update content series" },
       { status: 500 }
     );
   }

@@ -35,9 +35,13 @@ export function hydrateSessionCacheFromStorage<T>(key: string): T | null {
   }
 }
 
-export function setSessionCache<T>(key: string, value: T): void {
+export function setSessionCache<T>(
+  key: string,
+  value: T,
+  options?: { memoryOnly?: boolean }
+): void {
   memoryCache.set(key, value);
-  if (typeof window === "undefined") return;
+  if (options?.memoryOnly || typeof window === "undefined") return;
   try {
     window.sessionStorage.setItem(`${SESSION_PREFIX}${key}`, JSON.stringify(value));
   } catch {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
@@ -20,6 +20,7 @@ import {
   Archive,
   ArchiveRestore,
   ChevronDown,
+  ChevronRight,
   CheckSquare,
   Square,
   AlertTriangle,
@@ -33,6 +34,21 @@ import {
 } from "lucide-react";
 import { CustomActionItem, TaskStatus } from "@/types/database";
 import { resolveTaskColorHex } from "@/lib/task-colors";
+import { SeriesIcon } from "@/components/series-icon";
+import { MatrixColumnHeader } from "@/components/tracker/matrix-column-header";
+import {
+  UnifiedWorkflowTask,
+  SortColumnKey,
+  SortRule,
+  GroupByKey,
+  MatrixColumnFilters,
+  EMPTY_MATRIX_FILTERS,
+  buildUnifiedWorkflowColumns,
+  getDeadlineTimingBucket,
+  sortUnifiedRows,
+  matchesSearchQuery,
+  groupUnifiedRows,
+} from "@/lib/unified-tracker";
 
 export interface MatrixRowItem {
   id: string;
@@ -77,11 +93,25 @@ export interface MatrixRowItem {
   archive_missing_requirements?: string[];
   has_script: boolean;
   submission_count: number;
+  series_id?: string;
+  series_name?: string;
+  series_icon?: string | null;
+  brand_id?: string | null;
+  brand_name?: string | null;
+  brand_color?: string | null;
+  series_config?: any;
+  series_permissions?: {
+    isCreator: boolean;
+    canInputIdeation: boolean;
+    canChangePublish: boolean;
+    indexPermissions: any;
+  };
 }
 
 export interface WorkflowTaskColumn {
   id: string;
   task_name: string;
+  normalized_key?: string;
   sequence_order: number;
   n_days_offset: number;
   team_buffer_days: number;
@@ -92,6 +122,7 @@ export interface WorkflowTaskColumn {
   automation_trigger?: "script_studio" | "drive_raw_footage" | "content_submission" | string | null;
   automation_role_id?: string | null;
   require_closure_link?: boolean;
+  hasMixedOffsets?: boolean;
 }
 
 export interface MiscTaskColumn {
@@ -101,9 +132,20 @@ export interface MiscTaskColumn {
 
 interface MatrixTableProps {
   rows: MatrixRowItem[];
+  allSearchRows?: MatrixRowItem[];
   workflowTasks: WorkflowTaskColumn[];
   miscTasks?: MiscTaskColumn[];
   contentTypeId: string;
+  seriesList?: any[];
+  brandsList?: { id: string; name: string; color?: string | null }[];
+  currentViewMode?: "active" | "archive";
+  searchQuery?: string;
+  includeArchiveInSearch?: boolean;
+  groupBy?: GroupByKey;
+  sortRules?: SortRule[];
+  onChangeSortRules?: React.Dispatch<React.SetStateAction<SortRule[]>>;
+  columnFilters?: MatrixColumnFilters;
+  onChangeColumnFilters?: React.Dispatch<React.SetStateAction<MatrixColumnFilters>>;
   mobileViewMode?: "cards" | "grid";
   isCreator?: boolean;
   canInputIdeation?: boolean;
@@ -128,9 +170,20 @@ interface MatrixTableProps {
 
 export function MatrixTable({
   rows,
+  allSearchRows,
   workflowTasks,
   miscTasks = [],
   contentTypeId,
+  seriesList,
+  brandsList = [],
+  currentViewMode = "active",
+  searchQuery = "",
+  includeArchiveInSearch = false,
+  groupBy = "none",
+  sortRules: controlledSortRules,
+  onChangeSortRules,
+  columnFilters: controlledColumnFilters,
+  onChangeColumnFilters,
   mobileViewMode = "cards",
   isCreator = true,
   canInputIdeation = true,
@@ -204,31 +257,110 @@ export function MatrixTable({
   const [editUrlInput, setEditUrlInput] = useState("");
   const [isSavingUrl, setIsSavingUrl] = useState(false);
 
+  // Sorting, column filtering & group collapse states (controlled by IndexBoard when provided)
+  const [internalSortRules, setInternalSortRules] = useState<SortRule[]>([]);
+  const [internalColumnFilters, setInternalColumnFilters] =
+    useState<MatrixColumnFilters>(EMPTY_MATRIX_FILTERS);
+  const [openFilterKey, setOpenFilterKey] = useState<string | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+
+  const sortRules = controlledSortRules ?? internalSortRules;
+  const setSortRules = onChangeSortRules ?? setInternalSortRules;
+  const columnFilters = controlledColumnFilters ?? internalColumnFilters;
+  const setColumnFilters = onChangeColumnFilters ?? setInternalColumnFilters;
+
+  const handleToggleSort = (key: SortColumnKey) => {
+    setSortRules((prev) => {
+      const idx = prev.findIndex((r) => r.key === key);
+      if (idx === -1) {
+        return [...prev, { key, direction: "asc" }];
+      }
+      if (prev[idx].direction === "asc") {
+        return prev.map((r, i) => (i === idx ? { ...r, direction: "desc" } : r));
+      }
+      return prev.filter((_, i) => i !== idx);
+    });
+  };
+
   const titleAccess: "none" | "view" | "edit" = isCreator
     ? "edit"
     : (indexPermissions?.content_name || (canInputIdeation ? "edit" : "view"));
 
+  const getRowTitleAccess = (row?: MatrixRowItem): "none" | "view" | "edit" => {
+    const rp = row?.series_permissions;
+    if (!rp) return titleAccess;
+    if (rp.isCreator) return "edit";
+    return rp.indexPermissions?.content_name || (rp.canInputIdeation ? "edit" : "view");
+  };
+
+  const getRowMiscTasks = (row?: MatrixRowItem): MiscTaskColumn[] => {
+    return row?.series_config?.misc_tasks || miscTasks;
+  };
+
+  const getRowIsCreator = (row?: MatrixRowItem): boolean => {
+    return row?.series_permissions ? row.series_permissions.isCreator : isCreator;
+  };
+
+  const getRowPermissions = (row?: MatrixRowItem): any => {
+    return row?.series_permissions ? row.series_permissions.indexPermissions : indexPermissions;
+  };
+
+  const getRowCanChangePublish = (row?: MatrixRowItem): boolean => {
+    return row?.series_permissions ? row.series_permissions.canChangePublish : canChangePublish;
+  };
+
+  const getRowShowWorstCaseDate = (row?: MatrixRowItem): boolean => {
+    return getRowIsCreator(row) || getRowPermissions(row)?.task_target_date !== "none";
+  };
+
   const showWorstCaseDate =
     isCreator || (indexPermissions?.task_target_date !== "none");
 
-  const visibleWorkflowTasks = workflowTasks.filter((t) => {
-    if (t.is_hidden) return false;
-    if (isCreator) return true;
-    const perm = indexPermissions?.tasks?.[t.task_name.toLowerCase()];
-    if (perm === "none") return false;
-    return true;
-  });
+  const visibleWorkflowTasks: UnifiedWorkflowTask[] = useMemo(() => {
+    if (seriesList && seriesList.length > 0) {
+      return buildUnifiedWorkflowColumns(seriesList, isCreator, indexPermissions);
+    }
+    return workflowTasks
+      .filter((t) => {
+        if (t.is_hidden) return false;
+        if (isCreator) return true;
+        const perm = indexPermissions?.tasks?.[t.task_name.toLowerCase()];
+        if (perm === "none") return false;
+        return true;
+      })
+      .map((t) => ({
+        ...t,
+        normalized_key: t.task_name.trim().toLowerCase(),
+        hasMixedOffsets: false,
+      }));
+  }, [seriesList, workflowTasks, isCreator, indexPermissions]);
 
-  const canEditTask = (taskName: string) => {
-    if (isCreator) return true;
-    const perm = indexPermissions?.tasks?.[taskName.toLowerCase()];
+  const getRowHasStage = (row: MatrixRowItem, taskKey: string): boolean => {
+    const key = taskKey.trim().toLowerCase();
+    const seriesTasks: any[] | undefined = row.series_config?.workflow_tasks;
+    if (!seriesTasks || seriesTasks.length === 0) return true;
+    const match = seriesTasks.find(
+      (t: any) => !t.is_hidden && String(t.task_name || "").trim().toLowerCase() === key
+    );
+    if (!match) return false;
+    const rowCreator = getRowIsCreator(row);
+    if (rowCreator) return true;
+    const perm = getRowPermissions(row)?.tasks?.[key];
+    return perm !== "none";
+  };
+
+  const canEditTask = (taskName: string, row?: MatrixRowItem) => {
+    const rowCreator = getRowIsCreator(row);
+    if (rowCreator) return true;
+    const rowPerms = getRowPermissions(row);
+    const perm = rowPerms?.tasks?.[taskName.toLowerCase()];
     if (perm === "edit") return true;
     if (perm === "view" || perm === "none") return false;
-    return taskName.toLowerCase() === "publish" ? canChangePublish : true;
+    return taskName.toLowerCase() === "publish" ? getRowCanChangePublish(row) : true;
   };
 
   const startEditing = (row: MatrixRowItem) => {
-    if (titleAccess !== "edit") return;
+    if (getRowTitleAccess(row) !== "edit") return;
     setEditingTitleRowId(row.id);
     setTitleDraft(row.title || "");
   };
@@ -278,6 +410,15 @@ export function MatrixTable({
       setSelectedForSwap(row);
     } else {
       if (selectedForSwap.id === row.id) {
+        setSelectedForSwap(null);
+      } else if (
+        selectedForSwap.series_id &&
+        row.series_id &&
+        selectedForSwap.series_id !== row.series_id
+      ) {
+        setValidationError(
+          `Swap is restricted to slots within the same Content Series (${selectedForSwap.series_name || "Selected"} vs ${row.series_name || "Target"}).`
+        );
         setSelectedForSwap(null);
       } else {
         await onSwapSlots(selectedForSwap, row);
@@ -510,16 +651,23 @@ export function MatrixTable({
     let lastDoneColorHex: string | null = null;
     for (let i = visibleWorkflowTasks.length - 1; i >= 0; i--) {
       const t = visibleWorkflowTasks[i];
-      const tKey = t.task_name.toLowerCase();
+      const tKey = t.task_name.trim().toLowerCase();
+      if (!getRowHasStage(row, tKey)) continue;
+
       let isDone = false;
       if (tKey === "ideation") {
         isDone = Boolean(row.title && row.unique_content_id);
       } else if (tKey === "publish") {
-        const prev = visibleWorkflowTasks.slice(0, i);
+        const prev = visibleWorkflowTasks
+          .slice(0, i)
+          .filter((prior) => getRowHasStage(row, prior.task_name.trim().toLowerCase()));
         const allPriorDone = prev.every((prior) => {
-          const pk = prior.task_name.toLowerCase();
+          const pk = prior.task_name.trim().toLowerCase();
           if (pk === "ideation") return Boolean(row.title && row.unique_content_id);
-          return row.task_instances.find((inst) => inst.task_name.toLowerCase() === pk)?.status === "done";
+          return (
+            row.task_instances.find((inst) => inst.task_name.toLowerCase() === pk)?.status ===
+            "done"
+          );
         });
         const pDate = new Date(row.publish_date);
         pDate.setHours(0, 0, 0, 0);
@@ -528,7 +676,9 @@ export function MatrixTable({
         const pubPassed = today.getTime() >= pDate.getTime();
         isDone = allPriorDone && pubPassed;
       } else {
-        isDone = row.task_instances.find((inst) => inst.task_name.toLowerCase() === tKey)?.status === "done";
+        isDone =
+          row.task_instances.find((inst) => inst.task_name.toLowerCase() === tKey)?.status ===
+          "done";
       }
       if (isDone) {
         lastDoneIndex = i;
@@ -546,10 +696,11 @@ export function MatrixTable({
     lastDoneIndex: number,
     lastDoneColorHex: string | null
   ) => {
-    const taskKey = task.task_name.toLowerCase();
+    const taskKey = task.task_name.trim().toLowerCase();
+    const hasStage = getRowHasStage(row, taskKey);
     const isIdeation = taskKey === "ideation";
     const isPublish = taskKey === "publish";
-    const isCellColored = lastDoneIndex !== -1 && colIndex <= lastDoneIndex;
+    const isCellColored = hasStage && lastDoneIndex !== -1 && colIndex <= lastDoneIndex;
     const cellBg = isCellColored ? (lastDoneColorHex || undefined) : undefined;
 
     const targetDates = row.task_target_dates?.[taskKey];
@@ -563,12 +714,14 @@ export function MatrixTable({
 
     let isPublishDone = false;
     let publishBlockedReason = "";
-    if (isPublish) {
-      const previousTasks = visibleWorkflowTasks.slice(0, colIndex);
+    if (isPublish && hasStage) {
+      const previousTasks = visibleWorkflowTasks
+        .slice(0, colIndex)
+        .filter((prior) => getRowHasStage(row, prior.task_name.trim().toLowerCase()));
       let allPriorDone = true;
       const missingTasks: string[] = [];
       for (const prior of previousTasks) {
-        const pk = prior.task_name.toLowerCase();
+        const pk = prior.task_name.trim().toLowerCase();
         if (pk === "ideation") {
           if (!row.title || !row.unique_content_id) {
             allPriorDone = false;
@@ -602,7 +755,9 @@ export function MatrixTable({
       }
     }
 
-    const taskStatus: TaskStatus = isIdeation
+    const taskStatus: TaskStatus = !hasStage
+      ? "not_done"
+      : isIdeation
       ? isIdeationDone
         ? "done"
         : "not_done"
@@ -612,14 +767,18 @@ export function MatrixTable({
         : "not_done"
       : existingInstance?.status || "not_done";
 
-    const urgencyTargetIso = isPublish
+    const rowCreator = getRowIsCreator(row);
+    const urgencyTargetIso = !hasStage
+      ? undefined
+      : isPublish
       ? targetDates?.worst_case || row.publish_date
-      : isCreator
+      : rowCreator
       ? targetDates?.worst_case
       : targetDates?.team || targetDates?.worst_case;
 
     return {
       taskKey,
+      hasStage,
       isIdeation,
       isPublish,
       isCellColored,
@@ -634,8 +793,475 @@ export function MatrixTable({
     };
   };
 
+  const canRowArchive = (row: MatrixRowItem) => {
+    if (!row.title || !row.is_archive_eligible) return false;
+    const rowMisc = getRowMiscTasks(row);
+    const allReqMiscDone = rowMisc.every((mt) =>
+      (row.misc_tasks_status || []).some(
+        (m) => m.task_name.toLowerCase() === mt.task_name.toLowerCase() && m.is_done
+      )
+    );
+    if (!allReqMiscDone) return false;
+
+    const { lastDoneIndex } = computeRowLastDone(row);
+    let lastApplicableIndex = -1;
+    for (let i = visibleWorkflowTasks.length - 1; i >= 0; i--) {
+      if (getRowHasStage(row, visibleWorkflowTasks[i].task_name.trim().toLowerCase())) {
+        lastApplicableIndex = i;
+        break;
+      }
+    }
+    return lastApplicableIndex === -1 || lastDoneIndex === lastApplicableIndex;
+  };
+
+  const getRowStageSortInfo = (row: MatrixRowItem, taskKey: string) => {
+    const colIndex = visibleWorkflowTasks.findIndex(
+      (t) => t.task_name.trim().toLowerCase() === taskKey
+    );
+    if (colIndex === -1 || !getRowHasStage(row, taskKey)) {
+      return {
+        hasStage: false,
+        status: "not_done" as TaskStatus,
+        urgencyTargetIso: null,
+        isArchiveEligible: canRowArchive(row),
+      };
+    }
+    const { lastDoneIndex, lastDoneColorHex } = computeRowLastDone(row);
+    const st = evaluateStageState(
+      row,
+      visibleWorkflowTasks[colIndex],
+      colIndex,
+      lastDoneIndex,
+      lastDoneColorHex
+    );
+    return {
+      hasStage: st.hasStage,
+      status: st.taskStatus,
+      urgencyTargetIso: st.urgencyTargetIso || null,
+      isArchiveEligible: canRowArchive(row),
+    };
+  };
+
+  const availableSeriesOptions = useMemo(() => {
+    const map = new Map<
+      string,
+      { id: string; name: string; icon?: string | null; brandName?: string | null; brandColor?: string | null }
+    >();
+    if (seriesList && seriesList.length > 0) {
+      for (const s of seriesList) {
+        const brandMatch = brandsList.find((b) => b.id === s.brand_id);
+        map.set(s.id, {
+          id: s.id,
+          name: s.name,
+          icon: s.icon ?? null,
+          brandName: s.brand?.name || brandMatch?.name || null,
+          brandColor: s.brand?.color || brandMatch?.color || null,
+        });
+      }
+    }
+    for (const r of rows) {
+      const sid = r.series_id || contentTypeId;
+      if (sid && !map.has(sid)) {
+        map.set(sid, {
+          id: sid,
+          name: r.series_name || "Series",
+          icon: r.series_icon ?? null,
+          brandName: r.brand_name ?? null,
+          brandColor: r.brand_color ?? null,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [seriesList, brandsList, rows, contentTypeId]);
+
+  const getRowTimingSummary = (row: MatrixRowItem): { hasDelayed: boolean; hasNear: boolean } => {
+    if (!row.title || row.is_archived) return { hasDelayed: false, hasNear: false };
+    let hasDelayed = false;
+    let hasNear = false;
+    for (let i = 0; i < visibleWorkflowTasks.length; i++) {
+      const tKey = visibleWorkflowTasks[i].task_name.trim().toLowerCase();
+      if (!getRowHasStage(row, tKey)) continue;
+      const info = getRowStageSortInfo(row, tKey);
+      const bucket = getDeadlineTimingBucket(info.urgencyTargetIso, info.status);
+      if (bucket === "delayed") {
+        hasDelayed = true;
+        break;
+      }
+      if (bucket === "near") {
+        hasNear = true;
+      }
+    }
+    return { hasDelayed, hasNear };
+  };
+
+  const getRowBottleneckStage = (row: MatrixRowItem): { key: string; label: string; color?: string | null } => {
+    if (row.is_archived) {
+      return { key: "__archived", label: "Archived", color: "#64748b" };
+    }
+    if (!row.title) {
+      return { key: "__open_slot", label: "Open Slot", color: "#f59e0b" };
+    }
+    const { lastDoneIndex, lastDoneColorHex } = computeRowLastDone(row);
+    for (let i = 0; i < visibleWorkflowTasks.length; i++) {
+      const task = visibleWorkflowTasks[i];
+      const taskKey = task.task_name.trim().toLowerCase();
+      if (!getRowHasStage(row, taskKey)) continue;
+      const st = evaluateStageState(row, task, i, lastDoneIndex, lastDoneColorHex);
+      if (st.taskStatus !== "done") {
+        return {
+          key: taskKey,
+          label: task.task_name,
+          color: resolveTaskColorHex(task.task_name, task.color),
+        };
+      }
+    }
+    return { key: "__completed", label: "All Stages Done", color: "#10b981" };
+  };
+
+  const hasSearchText = searchQuery.trim().length > 0;
+
+  const searchPoolRows = useMemo(() => {
+    if (!allSearchRows || allSearchRows.length === 0 || !hasSearchText || !includeArchiveInSearch) {
+      return rows;
+    }
+    const currentIds = new Set(rows.map((r) => r.id));
+    const extras = allSearchRows.filter((r) => !currentIds.has(r.id));
+    return [...rows, ...extras];
+  }, [rows, allSearchRows, hasSearchText, includeArchiveInSearch]);
+
+  const filteredRows = useMemo(() => {
+    return searchPoolRows.filter((row) => {
+      const isEmptySlot = !row.title;
+
+      // 0. Instant Search query
+      if (hasSearchText && !matchesSearchQuery(row, searchQuery)) {
+        return false;
+      }
+
+      // 1. Series column filter
+      if (columnFilters.seriesIds.length > 0) {
+        const sid = row.series_id || contentTypeId;
+        if (!columnFilters.seriesIds.includes(sid)) return false;
+      }
+
+      // 2. Slot type filter (Title column popover)
+      if (columnFilters.slotType === "registered" && isEmptySlot) return false;
+      if (columnFilters.slotType === "placeholders" && !isEmptySlot) return false;
+
+      // 3. Per-stage status & timing filters
+      for (const [stageKey, sf] of Object.entries(columnFilters.stageFilters)) {
+        if (sf.statuses.length === 0 && sf.timings.length === 0) continue;
+        const info = getRowStageSortInfo(row, stageKey);
+        if (!info.hasStage) return false;
+        if (sf.statuses.length > 0 && !sf.statuses.includes(info.status)) return false;
+        if (sf.timings.length > 0) {
+          const bucket = getDeadlineTimingBucket(info.urgencyTargetIso, info.status);
+          if (!sf.timings.includes(bucket)) return false;
+        }
+      }
+
+      // 4. Archive eligibility filter
+      if (columnFilters.archiveFilter === "eligible" && !canRowArchive(row)) return false;
+      if (
+        columnFilters.archiveFilter === "locked" &&
+        (isEmptySlot || canRowArchive(row) || row.is_archived)
+      ) {
+        return false;
+      }
+
+      return true;
+    });
+  }, [
+    searchPoolRows,
+    hasSearchText,
+    searchQuery,
+    columnFilters,
+    contentTypeId,
+    visibleWorkflowTasks,
+  ]);
+
+  const displayedRows = useMemo(() => {
+    return sortUnifiedRows(filteredRows, sortRules, getRowStageSortInfo);
+  }, [filteredRows, sortRules, visibleWorkflowTasks]);
+
+  const groupedBuckets = useMemo(() => {
+    return groupUnifiedRows(displayedRows, groupBy, getRowBottleneckStage);
+  }, [displayedRows, groupBy, visibleWorkflowTasks]);
+
+  const toggleSeriesFilter = (seriesId: string) => {
+    setColumnFilters((prev) => {
+      const exists = prev.seriesIds.includes(seriesId);
+      return {
+        ...prev,
+        seriesIds: exists
+          ? prev.seriesIds.filter((id) => id !== seriesId)
+          : [...prev.seriesIds, seriesId],
+      };
+    });
+  };
+
+  const toggleStageFilterOption = (
+    stageKey: string,
+    kind: "statuses" | "timings",
+    value: TaskStatus | "delayed" | "near" | "on_track"
+  ) => {
+    setColumnFilters((prev) => {
+      const curr = prev.stageFilters[stageKey] || { statuses: [], timings: [] };
+      if (kind === "statuses") {
+        const v = value as TaskStatus;
+        const nextStatuses = curr.statuses.includes(v)
+          ? curr.statuses.filter((s) => s !== v)
+          : [...curr.statuses, v];
+        return {
+          ...prev,
+          stageFilters: {
+            ...prev.stageFilters,
+            [stageKey]: { ...curr, statuses: nextStatuses },
+          },
+        };
+      }
+      const tv = value as "delayed" | "near" | "on_track";
+      const nextTimings = curr.timings.includes(tv)
+        ? curr.timings.filter((s) => s !== tv)
+        : [...curr.timings, tv];
+      return {
+        ...prev,
+        stageFilters: {
+          ...prev.stageFilters,
+          [stageKey]: { ...curr, timings: nextTimings },
+        },
+      };
+    });
+  };
+
+  const renderSeriesFilterPopover = () => (
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+          Filter Series
+        </span>
+        {columnFilters.seriesIds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setColumnFilters((p) => ({ ...p, seriesIds: [] }))}
+            className="text-[10px] font-semibold text-primary hover:underline cursor-pointer"
+          >
+            Reset
+          </button>
+        )}
+      </div>
+      <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
+        {availableSeriesOptions.map((s) => {
+          const checked = columnFilters.seriesIds.includes(s.id);
+          return (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => toggleSeriesFilter(s.id)}
+              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs text-left transition-colors cursor-pointer ${
+                checked ? "bg-primary/15 text-foreground font-semibold" : "hover:bg-muted/60"
+              }`}
+            >
+              {checked ? (
+                <CheckSquare className="w-3.5 h-3.5 text-primary shrink-0" />
+              ) : (
+                <Square className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+              )}
+              <SeriesIcon icon={s.icon} brandColor={s.brandColor} className="w-3.5 h-3.5 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <div className="truncate leading-tight">{s.name}</div>
+                {s.brandName && (
+                  <div className="text-[10px] text-muted-foreground truncate">{s.brandName}</div>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const renderTitleFilterPopover = () => (
+    <div className="space-y-2">
+      <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">
+        Slot Type
+      </span>
+      <div className="space-y-1">
+        {(
+          [
+            { key: "all", label: "All Rows" },
+            { key: "registered", label: "Registered Videos Only" },
+            { key: "placeholders", label: "Open Slots Only" },
+          ] as const
+        ).map((opt) => (
+          <button
+            key={opt.key}
+            type="button"
+            onClick={() => {
+              setColumnFilters((p) => ({ ...p, slotType: opt.key }));
+              setOpenFilterKey(null);
+            }}
+            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+              columnFilters.slotType === opt.key
+                ? "bg-primary/15 text-primary font-semibold"
+                : "hover:bg-muted/60 text-foreground"
+            }`}
+          >
+            <span>{opt.label}</span>
+            {columnFilters.slotType === opt.key && <Check className="w-3.5 h-3.5" />}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  const renderStageFilterPopover = (taskKey: string, taskName: string) => {
+    const sf = columnFilters.stageFilters[taskKey] || { statuses: [], timings: [] };
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground truncate">
+            {taskName} Filter
+          </span>
+          {(sf.statuses.length > 0 || sf.timings.length > 0) && (
+            <button
+              type="button"
+              onClick={() =>
+                setColumnFilters((p) => {
+                  const next = { ...p.stageFilters };
+                  delete next[taskKey];
+                  return { ...p, stageFilters: next };
+                })
+              }
+              className="text-[10px] font-semibold text-primary hover:underline cursor-pointer"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+
+        <div className="space-y-1">
+          <span className="text-[10px] font-mono uppercase text-muted-foreground">Status</span>
+          <div className="grid grid-cols-2 gap-1">
+            {(
+              [
+                { value: "not_done", label: "Pending" },
+                { value: "under_review", label: "Review" },
+                { value: "revision_needed", label: "Revision" },
+                { value: "done", label: "Done" },
+              ] as const
+            ).map((opt) => {
+              const active = sf.statuses.includes(opt.value);
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => toggleStageFilterOption(taskKey, "statuses", opt.value)}
+                  className={`px-2 py-1 rounded-lg text-[11px] border text-left flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    active
+                      ? "bg-primary/15 border-primary/40 text-primary font-semibold"
+                      : "border-border/60 hover:bg-muted/60"
+                  }`}
+                >
+                  {active ? <CheckSquare className="w-3 h-3 shrink-0" /> : <Square className="w-3 h-3 shrink-0 opacity-60" />}
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <span className="text-[10px] font-mono uppercase text-muted-foreground">Deadline</span>
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                { value: "delayed", label: "Delayed" },
+                { value: "near", label: "Near" },
+                { value: "on_track", label: "On Track" },
+              ] as const
+            ).map((opt) => {
+              const active = sf.timings.includes(opt.value);
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => toggleStageFilterOption(taskKey, "timings", opt.value)}
+                  className={`px-1.5 py-1 rounded-lg text-[10px] border text-center cursor-pointer transition-colors ${
+                    active
+                      ? "bg-primary/15 border-primary/40 text-primary font-semibold"
+                      : "border-border/60 hover:bg-muted/60"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderArchiveFilterPopover = () => (
+    <div className="space-y-2">
+      <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block">
+        Archive Status
+      </span>
+      <div className="space-y-1">
+        {(
+          [
+            { key: "all", label: "All" },
+            { key: "eligible", label: "Ready to Archive" },
+            { key: "locked", label: "Locked / In Progress" },
+          ] as const
+        ).map((opt) => (
+          <button
+            key={opt.key}
+            type="button"
+            onClick={() => {
+              setColumnFilters((p) => ({ ...p, archiveFilter: opt.key }));
+              setOpenFilterKey(null);
+            }}
+            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+              columnFilters.archiveFilter === opt.key
+                ? "bg-primary/15 text-primary font-semibold"
+                : "hover:bg-muted/60 text-foreground"
+            }`}
+          >
+            <span>{opt.label}</span>
+            {columnFilters.archiveFilter === opt.key && <Check className="w-3.5 h-3.5" />}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
   return (
     <div className="w-full card-theme rounded-2xl">
+      {/* Desktop Swap Mode Banner (only shown while actively selecting a swap target) */}
+      {selectedForSwap && (
+        <div className="hidden md:flex sticky top-0 z-30 bg-primary/15 border-b border-primary/35 px-4 py-2 items-center justify-between text-xs font-mono backdrop-blur-xs">
+          <div className="flex items-center gap-2">
+            <ArrowLeftRight className="w-3.5 h-3.5 text-primary" />
+            <span>
+              Swapping{" "}
+              <strong className="text-primary">
+                {selectedForSwap.unique_content_id || "Open Slot"}
+              </strong>
+              {selectedForSwap.series_name ? ` (${selectedForSwap.series_name})` : ""} — click Swap on another row in the same series
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedForSwap(null)}
+            className="px-2.5 py-0.5 rounded-lg bg-background/80 border border-border text-[11px] font-semibold hover:bg-muted cursor-pointer"
+          >
+            Cancel Swap
+          </button>
+        </div>
+      )}
+
       {/* Sequential Dependency or Action Error Banner */}
       {validationError && (
         <div className="sticky top-0 z-30 bg-destructive/15 border-b border-destructive/30 px-4 py-2.5 flex items-center justify-between text-xs text-destructive backdrop-blur-xs">
@@ -670,14 +1296,26 @@ export function MatrixTable({
             </div>
           )}
 
-          {rows.map((row) => {
+          {(() => {
+            const renderMobileCard = (row: MatrixRowItem) => {
             const isEmptyPlaceholder = !row.title;
             const isSelectedSwap = selectedForSwap?.id === row.id;
+            const isSwapIncompatible =
+              Boolean(selectedForSwap) &&
+              Boolean(selectedForSwap?.series_id) &&
+              Boolean(row.series_id) &&
+              selectedForSwap?.series_id !== row.series_id;
             const isEditing = editingTitleRowId === row.id;
             const isSaving = savingRowId === row.id;
+            const rowTitleAccess = getRowTitleAccess(row);
+            const rowCreator = getRowIsCreator(row);
+            const rowPerms = getRowPermissions(row);
+            const rowCanChangePublish = getRowCanChangePublish(row);
+            const rowShowWorstCase = getRowShowWorstCaseDate(row);
+            const rowMisc = getRowMiscTasks(row);
             const openActionsCount = row.custom_action_items.filter((ai) => !ai.is_closed).length;
             const miscCompletedCount = (row.misc_tasks_status || []).filter((m) => m.is_done).length;
-            const miscTotalCount = miscTasks.length;
+            const miscTotalCount = rowMisc.length;
             const allMiscDone = miscTotalCount > 0 && miscCompletedCount === miscTotalCount;
             const { lastDoneIndex, lastDoneColorHex } = computeRowLastDone(row);
 
@@ -685,7 +1323,7 @@ export function MatrixTable({
               (t) => t.task_name.toLowerCase() === "publish"
             );
             const publishState =
-              publishColIdx >= 0
+              publishColIdx >= 0 && getRowHasStage(row, "publish")
                 ? evaluateStageState(
                     row,
                     visibleWorkflowTasks[publishColIdx],
@@ -695,21 +1333,9 @@ export function MatrixTable({
                   )
                 : null;
             const isPublishDone = Boolean(publishState?.isPublishDone);
-            const allRequiredMiscDone = miscTasks.every((mt) =>
-              (row.misc_tasks_status || []).some(
-                (m) => m.task_name.toLowerCase() === mt.task_name.toLowerCase() && m.is_done
-              )
-            );
-            const allWorkflowStagesDone =
-              visibleWorkflowTasks.length === 0 ||
-              lastDoneIndex === visibleWorkflowTasks.length - 1;
-            const canShowArchive =
-              !isEmptyPlaceholder &&
-              Boolean(row.is_archive_eligible) &&
-              allRequiredMiscDone &&
-              allWorkflowStagesDone;
+            const canShowArchive = canRowArchive(row);
             const canEditPublishDate =
-              (isCreator || canChangePublish) && !isPublishDone && Boolean(onChangePublishDate);
+              (rowCreator || rowCanChangePublish) && !isPublishDone && Boolean(onChangePublishDate);
 
             const isManual = Boolean(row.is_manual_publish_date);
             const isCadenceMatch = row.cadence_match?.matches ?? true;
@@ -720,14 +1346,32 @@ export function MatrixTable({
                 className={`p-3.5 rounded-2xl glass-subtle border space-y-2.5 transition-all ${
                   isSelectedSwap
                     ? "border-primary ring-2 ring-primary/35 bg-primary/5"
+                    : isSwapIncompatible
+                    ? "border-border/50 opacity-45"
                     : isEmptyPlaceholder
                     ? "border-dashed border-border/80 opacity-90"
                     : "border-border/80"
                 }`}
               >
-                {/* Card Header: Content ID + Publish Date Pill + Quick Actions */}
+                {/* Card Header: Series Icon + Content ID + Publish Date Pill + Quick Actions */}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    {row.series_icon && (
+                      <span
+                        className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-muted/60 border border-border/60 shrink-0"
+                        title={
+                          row.series_name
+                            ? `${row.brand_name ? `${row.brand_name} • ` : ""}${row.series_name}`
+                            : undefined
+                        }
+                      >
+                        <SeriesIcon
+                          icon={row.series_icon}
+                          brandColor={row.brand_color}
+                          className="w-3.5 h-3.5"
+                        />
+                      </span>
+                    )}
                     {row.unique_content_id ? (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/25 shrink-0">
                         {row.unique_content_id}
@@ -735,6 +1379,11 @@ export function MatrixTable({
                     ) : (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border border-dashed border-amber-500/50 text-amber-400 bg-amber-500/10 shrink-0">
                         Open Slot
+                      </span>
+                    )}
+                    {row.is_archived && currentViewMode === "active" && (
+                      <span className="px-1.5 py-0.5 rounded-full text-[9px] font-mono font-semibold bg-muted text-muted-foreground border border-border shrink-0">
+                        Archived
                       </span>
                     )}
 
@@ -776,20 +1425,29 @@ export function MatrixTable({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
+                      disabled={isSwapIncompatible}
                       onClick={() => handleSwapClick(row)}
-                      className={`p-1.5 rounded-lg transition-all cursor-pointer ${
-                        isSelectedSwap
-                          ? "bg-primary text-primary-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground hover:bg-muted/70"
+                      className={`p-1.5 rounded-lg transition-all ${
+                        isSwapIncompatible
+                          ? "opacity-25 cursor-not-allowed text-muted-foreground"
+                          : isSelectedSwap
+                          ? "bg-primary text-primary-foreground shadow-xs cursor-pointer"
+                          : "text-muted-foreground hover:text-foreground hover:bg-muted/70 cursor-pointer"
                       }`}
                       aria-label="Swap slot"
-                      title={isSelectedSwap ? "Cancel swap" : "Swap slot"}
+                      title={
+                        isSwapIncompatible
+                          ? "Swap restricted to same Content Series"
+                          : isSelectedSwap
+                          ? "Cancel swap"
+                          : "Swap slot"
+                      }
                     >
                       <ArrowLeftRight className="w-3.5 h-3.5" />
                     </button>
 
                     {row.is_archived ? (
-                      (isCreator || indexPermissions?.archive === "edit") && (
+                      (rowCreator || rowPerms?.archive === "edit") && (
                         <button
                           type="button"
                           onClick={() => handleArchiveClick(row, "unarchive")}
@@ -802,7 +1460,7 @@ export function MatrixTable({
                       )
                     ) : (
                       canShowArchive &&
-                      (isCreator || indexPermissions?.archive === "edit") && (
+                      (rowCreator || rowPerms?.archive === "edit") && (
                         <button
                           type="button"
                           onClick={() => handleArchiveClick(row, "archive")}
@@ -815,7 +1473,7 @@ export function MatrixTable({
                       )
                     )}
 
-                    {(isCreator || titleAccess === "edit") && onDeletePlaceholder && (
+                    {(rowCreator || rowTitleAccess === "edit") && onDeletePlaceholder && (
                       <button
                         type="button"
                         onClick={() => onDeletePlaceholder(row)}
@@ -831,7 +1489,7 @@ export function MatrixTable({
 
                 {/* Title Row */}
                 <div>
-                  {titleAccess === "none" ? (
+                  {rowTitleAccess === "none" ? (
                     <div className="py-1 text-muted-foreground/40 font-mono italic text-xs select-none">
                       ••••••••
                     </div>
@@ -853,10 +1511,10 @@ export function MatrixTable({
                     <div className="space-y-1.5">
                       <button
                         type="button"
-                        disabled={titleAccess !== "edit"}
-                        onClick={() => titleAccess === "edit" && startEditing(row)}
+                        disabled={rowTitleAccess !== "edit"}
+                        onClick={() => rowTitleAccess === "edit" && startEditing(row)}
                         className={`w-full text-left flex items-center justify-between gap-2 rounded-xl transition-colors ${
-                          titleAccess !== "edit"
+                          rowTitleAccess !== "edit"
                             ? "cursor-default text-sm font-semibold text-foreground"
                             : isEmptyPlaceholder
                             ? "px-2.5 py-2 border border-dashed border-border/80 text-xs text-muted-foreground hover:border-primary/50 cursor-text"
@@ -864,7 +1522,7 @@ export function MatrixTable({
                         }`}
                       >
                         <span className="line-clamp-2 leading-snug">
-                          {row.title || (titleAccess === "edit" ? "Tap to register video title..." : "Open placeholder slot")}
+                          {row.title || (rowTitleAccess === "edit" ? "Tap to register video title..." : "Open placeholder slot")}
                         </span>
                         {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />}
                       </button>
@@ -881,7 +1539,7 @@ export function MatrixTable({
                             <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                             <span>Content Link</span>
                           </a>
-                          {isCreator && (
+                          {rowCreator && (
                             <button
                               type="button"
                               onClick={() => {
@@ -897,7 +1555,7 @@ export function MatrixTable({
                         </div>
                       ) : (
                         row.title &&
-                        isCreator && (
+                        rowCreator && (
                           <button
                             type="button"
                             onClick={() => {
@@ -925,6 +1583,9 @@ export function MatrixTable({
                       lastDoneIndex,
                       lastDoneColorHex
                     );
+                    if (!st.hasStage) {
+                      return null;
+                    }
                     const stageColorHex = resolveTaskColorHex(task.task_name, task.color);
                     const menuKey = `${row.id}_${task.task_name}`;
                     const isUpdating = statusUpdatingKey === menuKey;
@@ -932,12 +1593,12 @@ export function MatrixTable({
                       !st.isIdeation &&
                       !st.isPublish &&
                       !isEmptyPlaceholder &&
-                      canEditTask(task.task_name);
-                    const canTapIdeation = st.isIdeation && titleAccess === "edit";
+                      canEditTask(task.task_name, row);
+                    const canTapIdeation = st.isIdeation && rowTitleAccess === "edit";
 
-                    const dateLabel = isCreator
+                    const dateLabel = rowCreator
                       ? st.worstCaseStr
-                      : st.teamStr || (showWorstCaseDate ? st.worstCaseStr : "");
+                      : st.teamStr || (rowShowWorstCase ? st.worstCaseStr : "");
 
                     const statusShortLabel =
                       st.taskStatus === "done"
@@ -1064,7 +1725,7 @@ export function MatrixTable({
                   </div>
 
                   <div className="flex items-center gap-1.5">
-                    {isCreator || indexPermissions?.script_studio_access !== "none" ? (
+                    {rowCreator || rowPerms?.script_studio_access !== "none" ? (
                       <Link
                         href={row.unique_content_id ? `/scripts/${row.unique_content_id}` : "#"}
                         className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 border border-border ${
@@ -1093,7 +1754,56 @@ export function MatrixTable({
                 </div>
               </div>
             );
-          })}
+          };
+
+          return groupedBuckets.map((bucket) => {
+            const isCollapsed = Boolean(collapsedGroups[bucket.key]);
+            return (
+              <React.Fragment key={bucket.key}>
+                {groupBy !== "none" && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedGroups((p) => ({ ...p, [bucket.key]: !p[bucket.key] }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-muted/60 border border-border/80 flex items-center justify-between text-xs font-mono font-semibold text-foreground cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {isCollapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                      )}
+                      {bucket.icon ? (
+                        <SeriesIcon icon={bucket.icon} brandColor={bucket.color} className="w-3.5 h-3.5 shrink-0" />
+                      ) : bucket.color ? (
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: bucket.color }}
+                        />
+                      ) : null}
+                      <span className="truncate">{bucket.label}</span>
+                      {bucket.brandName && (
+                        <span className="text-[10px] text-muted-foreground truncate">
+                          • {bucket.brandName}
+                        </span>
+                      )}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-background/70 border border-border shrink-0">
+                      {bucket.rows.length}
+                    </span>
+                  </button>
+                )}
+                {!isCollapsed && bucket.rows.map(renderMobileCard)}
+              </React.Fragment>
+            );
+          });
+          })()}
+          {displayedRows.length === 0 && (
+            <div className="py-12 text-center text-xs font-mono text-muted-foreground">
+              No rows match your current filters.
+            </div>
+          )}
         </div>
       )}
 
@@ -1106,34 +1816,103 @@ export function MatrixTable({
                 Swap
               </th>
               <th className="sticky top-0 z-20 py-3 px-2 md:px-3 w-20 md:w-28 bg-popover/95 backdrop-blur-md border-b border-border shadow-xs">
-                Content ID
+                <MatrixColumnHeader
+                  sortKey="content_id"
+                  sortRules={sortRules}
+                  onToggleSort={handleToggleSort}
+                  align="left"
+                >
+                  <span>Content ID</span>
+                </MatrixColumnHeader>
+              </th>
+              <th
+                className="sticky top-0 z-20 py-3 px-1.5 w-10 text-center bg-popover/95 backdrop-blur-md border-b border-border shadow-xs"
+                title="Content Series Identifier"
+              >
+                <MatrixColumnHeader
+                  sortKey="series"
+                  sortRules={sortRules}
+                  onToggleSort={handleToggleSort}
+                  align="center"
+                  isFiltered={columnFilters.seriesIds.length > 0}
+                  isFilterOpen={openFilterKey === "series"}
+                  onToggleFilterOpen={() =>
+                    setOpenFilterKey((prev) => (prev === "series" ? null : "series"))
+                  }
+                  onCloseFilter={() => setOpenFilterKey(null)}
+                  filterPopover={
+                    availableSeriesOptions.length > 0 ? renderSeriesFilterPopover() : undefined
+                  }
+                >
+                  <span className="sr-only">Series</span>
+                </MatrixColumnHeader>
               </th>
               <th className="sticky top-0 z-20 py-3 px-3 md:px-4 min-w-[140px] md:min-w-[240px] bg-popover/95 backdrop-blur-md border-b border-border shadow-xs">
-                Video Title (Type to Register)
+                <MatrixColumnHeader
+                  sortKey="title"
+                  sortRules={sortRules}
+                  onToggleSort={handleToggleSort}
+                  align="left"
+                  isFiltered={columnFilters.slotType !== "all"}
+                  isFilterOpen={openFilterKey === "title"}
+                  onToggleFilterOpen={() =>
+                    setOpenFilterKey((prev) => (prev === "title" ? null : "title"))
+                  }
+                  onCloseFilter={() => setOpenFilterKey(null)}
+                  filterPopover={renderTitleFilterPopover()}
+                >
+                  <span>Video Title (Type to Register)</span>
+                </MatrixColumnHeader>
               </th>
 
               {/* Dynamic Workflow Columns with exact raw task colors and uniform solid black text boxes */}
               {visibleWorkflowTasks.map((task) => {
+                const taskKey = task.task_name.trim().toLowerCase();
                 const colorHex = resolveTaskColorHex(task.task_name, task.color);
+                const sf = columnFilters.stageFilters[taskKey];
+                const isStageFiltered = Boolean(
+                  sf && (sf.statuses.length > 0 || sf.timings.length > 0)
+                );
 
                 return (
                   <th
-                    key={task.id}
+                    key={task.normalized_key || task.id}
                     className="sticky top-0 z-20 py-2.5 px-3 min-w-[130px] text-center border-b border-border shadow-xs transition-colors"
                     style={{
                       backgroundColor: colorHex,
                     }}
                   >
                     <div className="flex flex-col items-center justify-center gap-1">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] uppercase tracking-wider font-bold bg-black text-white shadow-xs">
-                        {task.task_name}
-                        {task.update_mode === "automatic" && (
-                          <Zap className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
-                        )}
-                      </span>
+                      <MatrixColumnHeader
+                        sortKey={`stage:${taskKey}` as SortColumnKey}
+                        sortRules={sortRules}
+                        onToggleSort={handleToggleSort}
+                        align="center"
+                        darkTextHeader
+                        isFiltered={isStageFiltered}
+                        isFilterOpen={openFilterKey === `stage:${taskKey}`}
+                        onToggleFilterOpen={() =>
+                          setOpenFilterKey((prev) =>
+                            prev === `stage:${taskKey}` ? null : `stage:${taskKey}`
+                          )
+                        }
+                        onCloseFilter={() => setOpenFilterKey(null)}
+                        filterPopover={renderStageFilterPopover(taskKey, task.task_name)}
+                      >
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] uppercase tracking-wider font-bold bg-black text-white shadow-xs">
+                          {task.task_name}
+                          {task.update_mode === "automatic" && (
+                            <Zap className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
+                          )}
+                        </span>
+                      </MatrixColumnHeader>
                       {showWorstCaseDate && (
                         <span className="inline-block px-2 py-0.2 rounded text-[9px] lowercase font-mono bg-black text-white shadow-xs">
-                          {task.n_days_offset > 0 ? `-${task.n_days_offset}d worst-case` : "drop-dead"}
+                          {task.hasMixedOffsets
+                            ? "per-series offset"
+                            : task.n_days_offset > 0
+                            ? `-${task.n_days_offset}d worst-case`
+                            : "drop-dead"}
                         </span>
                       )}
                     </div>
@@ -1142,48 +1921,75 @@ export function MatrixTable({
               })}
 
               <th className="sticky top-0 z-20 py-3 px-3 w-28 text-center bg-popover/95 backdrop-blur-md border-b border-border shadow-xs">
-                Misc Tasks
+                <MatrixColumnHeader
+                  sortKey="misc_tasks"
+                  sortRules={sortRules}
+                  onToggleSort={handleToggleSort}
+                  align="center"
+                >
+                  <span>Misc Tasks</span>
+                </MatrixColumnHeader>
               </th>
               <th className="sticky top-0 z-20 py-3 px-3 w-28 text-center bg-popover/95 backdrop-blur-md border-b border-border shadow-xs">
-                Action Items
+                <MatrixColumnHeader
+                  sortKey="action_items"
+                  sortRules={sortRules}
+                  onToggleSort={handleToggleSort}
+                  align="center"
+                >
+                  <span>Action Items</span>
+                </MatrixColumnHeader>
               </th>
               <th className="sticky top-0 z-20 py-3 px-3 w-32 text-center bg-popover/95 backdrop-blur-md border-b border-border shadow-xs">
                 Workspace
               </th>
               <th className="sticky top-0 z-20 py-3 px-3 w-28 text-center bg-popover/95 backdrop-blur-md border-b border-border shadow-xs">
-                Archive
+                <MatrixColumnHeader
+                  sortKey="archive"
+                  sortRules={sortRules}
+                  onToggleSort={handleToggleSort}
+                  align="center"
+                  isFiltered={columnFilters.archiveFilter !== "all"}
+                  isFilterOpen={openFilterKey === "archive"}
+                  onToggleFilterOpen={() =>
+                    setOpenFilterKey((prev) => (prev === "archive" ? null : "archive"))
+                  }
+                  onCloseFilter={() => setOpenFilterKey(null)}
+                  filterPopover={renderArchiveFilterPopover()}
+                >
+                  <span>Archive</span>
+                </MatrixColumnHeader>
               </th>
             </tr>
           </thead>
 
           <tbody className="divide-y divide-border [&_td]:border-b [&_td]:border-border">
-            {rows.map((row) => {
+            {(() => {
+              const renderDesktopRow = (row: MatrixRowItem) => {
               const isEmptyPlaceholder = !row.title;
               const isSelectedSwap = selectedForSwap?.id === row.id;
+              const isSwapIncompatible =
+                Boolean(selectedForSwap) &&
+                Boolean(selectedForSwap?.series_id) &&
+                Boolean(row.series_id) &&
+                selectedForSwap?.series_id !== row.series_id;
 
               const isEditing = editingTitleRowId === row.id;
               const isSaving = savingRowId === row.id;
+              const rowTitleAccess = getRowTitleAccess(row);
+              const rowCreator = getRowIsCreator(row);
+              const rowPerms = getRowPermissions(row);
+              const rowCanChangePublish = getRowCanChangePublish(row);
+              const rowShowWorstCase = getRowShowWorstCaseDate(row);
+              const rowMisc = getRowMiscTasks(row);
 
               const openActionsCount = row.custom_action_items.filter((ai) => !ai.is_closed).length;
 
-              // Misc tasks metrics
+              // Misc tasks metrics (using row's own series config)
               const miscCompletedCount = (row.misc_tasks_status || []).filter((m) => m.is_done).length;
-              const miscTotalCount = miscTasks.length;
+              const miscTotalCount = rowMisc.length;
               const allMiscDone = miscTotalCount > 0 && miscCompletedCount === miscTotalCount;
-              const allRequiredMiscDone = miscTasks.every((mt) =>
-                (row.misc_tasks_status || []).some(
-                  (m) => m.task_name.toLowerCase() === mt.task_name.toLowerCase() && m.is_done
-                )
-              );
-              const { lastDoneIndex: rowLastDoneIndex } = computeRowLastDone(row);
-              const allWorkflowStagesDone =
-                visibleWorkflowTasks.length === 0 ||
-                rowLastDoneIndex === visibleWorkflowTasks.length - 1;
-              const canShowArchive =
-                !isEmptyPlaceholder &&
-                Boolean(row.is_archive_eligible) &&
-                allRequiredMiscDone &&
-                allWorkflowStagesDone;
+              const canShowArchive = canRowArchive(row);
 
               return (
                 <tr
@@ -1191,6 +1997,8 @@ export function MatrixTable({
                   className={`transition-colors border-b border-border/60 ${
                     isSelectedSwap
                       ? "bg-primary/10 border-2 border-primary"
+                      : isSwapIncompatible
+                      ? "opacity-40"
                       : isEmptyPlaceholder
                       ? "opacity-85 hover:bg-muted/30"
                       : "hover:bg-muted/20"
@@ -1200,14 +2008,19 @@ export function MatrixTable({
                   <td className="py-2.5 px-3 text-center">
                     <button
                       type="button"
+                      disabled={isSwapIncompatible}
                       onClick={() => handleSwapClick(row)}
-                      className={`p-1.5 rounded transition-all cursor-pointer ${
-                        isSelectedSwap
-                          ? "bg-primary text-primary-foreground font-bold shadow-sm"
-                          : "text-muted-foreground hover:text-foreground hover:bg-muted"
+                      className={`p-1.5 rounded transition-all ${
+                        isSwapIncompatible
+                          ? "opacity-25 cursor-not-allowed text-muted-foreground"
+                          : isSelectedSwap
+                          ? "bg-primary text-primary-foreground font-bold shadow-sm cursor-pointer"
+                          : "text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
                       }`}
                       title={
-                        selectedForSwap
+                        isSwapIncompatible
+                          ? "Swap is restricted to the same Content Series"
+                          : selectedForSwap
                           ? isSelectedSwap
                             ? "Cancel swap"
                             : `Swap with ${selectedForSwap.unique_content_id || "selected slot"}`
@@ -1220,20 +2033,43 @@ export function MatrixTable({
 
                   {/* Column 2: Unique Content ID */}
                   <td className="py-2.5 px-3 font-mono font-bold text-xs">
-                    {row.unique_content_id ? (
-                      <span className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
-                        {row.unique_content_id}
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground opacity-40 font-mono text-[11px]">
-                        [Open Slot]
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {row.unique_content_id ? (
+                        <span className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
+                          {row.unique_content_id}
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground opacity-40 font-mono text-[11px]">
+                          [Open Slot]
+                        </span>
+                      )}
+                      {row.is_archived && currentViewMode === "active" && (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold bg-muted text-muted-foreground border border-border">
+                          Archived
+                        </span>
+                      )}
+                    </div>
+                  </td>
+
+                  {/* Column 2.5: Narrow Series Identifier Icon (Brand-Tinted, empty if unset) */}
+                  <td
+                    className="py-2.5 px-1.5 w-10 text-center"
+                    title={
+                      row.series_name
+                        ? `${row.brand_name ? `${row.brand_name} • ` : ""}${row.series_name}`
+                        : undefined
+                    }
+                  >
+                    <SeriesIcon
+                      icon={row.series_icon}
+                      brandColor={row.brand_color}
+                      className="w-4 h-4 mx-auto"
+                    />
                   </td>
 
                   {/* Column 3: Video Title (Editable / Permissions Guarded) */}
                   <td className="py-2.5 px-3 md:px-4 max-w-[165px] md:max-w-none">
-                    {titleAccess === "none" ? (
+                    {rowTitleAccess === "none" ? (
                       <div className="py-1.5 px-2 text-muted-foreground/40 font-mono italic select-none">
                         ••••••••
                       </div>
@@ -1257,10 +2093,10 @@ export function MatrixTable({
                       <div className="flex flex-col gap-1">
                         <div
                           onClick={() => {
-                            if (titleAccess === "edit") startEditing(row);
+                            if (rowTitleAccess === "edit") startEditing(row);
                           }}
                           className={`py-1.5 px-2 rounded transition-colors flex items-center justify-between group ${
-                            titleAccess !== "edit"
+                            rowTitleAccess !== "edit"
                               ? "cursor-default text-foreground font-medium"
                               : "cursor-text " +
                                 (isEmptyPlaceholder
@@ -1268,13 +2104,13 @@ export function MatrixTable({
                                   : "hover:bg-muted/50 font-medium")
                           }`}
                           title={
-                            titleAccess !== "edit"
+                            rowTitleAccess !== "edit"
                               ? "Title is view-only"
                               : "Click to edit title (Clearing title resets slot and frees ID)"
                           }
                         >
                           <span className="truncate">
-                            {row.title || (titleAccess === "edit" ? "Click to enter idea title..." : "Open placeholder slot")}
+                            {row.title || (rowTitleAccess === "edit" ? "Click to enter idea title..." : "Open placeholder slot")}
                           </span>
                           {isSaving && <Loader2 className="w-3 h-3 animate-spin text-primary ml-2" />}
                         </div>
@@ -1293,7 +2129,7 @@ export function MatrixTable({
                               <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                               <span className="truncate max-w-[150px]">Content Link</span>
                             </a>
-                            {isCreator && (
+                            {rowCreator && (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -1309,7 +2145,7 @@ export function MatrixTable({
                             )}
                           </div>
                         ) : (
-                          row.title && isCreator && (
+                          row.title && rowCreator && (
                             <div className="px-2">
                               <button
                                 type="button"
@@ -1338,6 +2174,7 @@ export function MatrixTable({
                     return visibleWorkflowTasks.map((task, colIndex) => {
                       const {
                         taskKey,
+                        hasStage,
                         isIdeation,
                         isPublish,
                         isCellColored,
@@ -1356,13 +2193,27 @@ export function MatrixTable({
                         lastDoneColorHex
                       );
 
+                      if (!hasStage) {
+                        return (
+                          <td
+                            key={task.normalized_key || task.id}
+                            className="py-2.5 px-3 text-center"
+                            title="Not part of this series' workflow"
+                          >
+                            <span className="text-[11px] font-mono text-muted-foreground/35 select-none">
+                              —
+                            </span>
+                          </td>
+                        );
+                      }
+
                       const menuKey = `${row.id}_${task.task_name}`;
                       const isMenuOpen = activeStatusMenuKey === menuKey;
                       const isUpdating = statusUpdatingKey === menuKey;
 
                       return (
                         <td
-                          key={task.id}
+                          key={task.normalized_key || task.id}
                           className="py-2.5 px-3 text-center relative transition-colors"
                           style={{
                             backgroundColor: cellBg,
@@ -1388,7 +2239,7 @@ export function MatrixTable({
                               {/* Target date indicator */}
                               {isCellColored ? (
                                 <span className="inline-block px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold bg-black text-white shadow-xs mt-0.5">
-                                  {isCreator ? (
+                                  {rowCreator ? (
                                     <span>
                                       {worstCaseStr}
                                       {teamStr && teamStr !== worstCaseStr && (
@@ -1396,12 +2247,12 @@ export function MatrixTable({
                                       )}
                                     </span>
                                   ) : (
-                                    <span>{teamStr || (showWorstCaseDate ? worstCaseStr : "")}</span>
+                                    <span>{teamStr || (rowShowWorstCase ? worstCaseStr : "")}</span>
                                   )}
                                 </span>
                               ) : (
                                 <span className="text-[10px] font-mono text-muted-foreground whitespace-nowrap mt-0.5">
-                                  {isCreator ? (
+                                  {rowCreator ? (
                                     <span>
                                       {worstCaseStr}
                                       {teamStr && teamStr !== worstCaseStr && (
@@ -1409,7 +2260,7 @@ export function MatrixTable({
                                       )}
                                     </span>
                                   ) : (
-                                    <span>{teamStr || (showWorstCaseDate ? worstCaseStr : "")}</span>
+                                    <span>{teamStr || (rowShowWorstCase ? worstCaseStr : "")}</span>
                                   )}
                                 </span>
                               )}
@@ -1469,7 +2320,7 @@ export function MatrixTable({
                                 }
 
                                 const canEditPublishDate =
-                                  (isCreator || canChangePublish) &&
+                                  (rowCreator || rowCanChangePublish) &&
                                   !isPublishDone &&
                                   Boolean(onChangePublishDate);
 
@@ -1516,11 +2367,11 @@ export function MatrixTable({
                                   disabled={
                                     isEmptyPlaceholder ||
                                     isUpdating ||
-                                    (taskKey === "publish" && !canChangePublish) ||
-                                    !canEditTask(task.task_name)
+                                    (taskKey === "publish" && !rowCanChangePublish) ||
+                                    !canEditTask(task.task_name, row)
                                   }
                                   onClick={() => {
-                                    if (!canEditTask(task.task_name)) return;
+                                    if (!canEditTask(task.task_name, row)) return;
                                     setActiveStatusMenuKey(isMenuOpen ? null : menuKey);
                                   }}
                                   className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold flex items-center gap-1 transition-all ${
@@ -1532,7 +2383,9 @@ export function MatrixTable({
                                       ? "bg-status-revision/15 text-status-revision border border-status-revision/30 hover:bg-status-revision/25"
                                       : "bg-muted/60 text-muted-foreground hover:text-foreground border border-border hover:bg-muted"
                                   } ${
-                                    isEmptyPlaceholder || (taskKey === "publish" && !canChangePublish) || !canEditTask(task.task_name)
+                                    isEmptyPlaceholder ||
+                                    (taskKey === "publish" && !rowCanChangePublish) ||
+                                    !canEditTask(task.task_name, row)
                                       ? "opacity-50 cursor-default"
                                       : "cursor-pointer"
                                   }`}
@@ -1540,9 +2393,9 @@ export function MatrixTable({
                                     borderRadius: "var(--radius)",
                                   }}
                                   title={
-                                    !canEditTask(task.task_name)
+                                    !canEditTask(task.task_name, row)
                                       ? "View-only access for this task"
-                                      : taskKey === "publish" && !canChangePublish
+                                      : taskKey === "publish" && !rowCanChangePublish
                                       ? "Requires Publish submission responsibility to update"
                                       : "Click to change task status"
                                   }
@@ -1569,7 +2422,7 @@ export function MatrixTable({
                                         {taskStatus === "revision_needed" && "Revision"}
                                         {taskStatus === "not_done" && "Pending"}
                                       </span>
-                                      {canEditTask(task.task_name) && (
+                                      {canEditTask(task.task_name, row) && (
                                         <ChevronDown
                                           className={`w-2.5 h-2.5 ${isCellColored ? "text-white" : "opacity-70"}`}
                                         />
@@ -1579,7 +2432,7 @@ export function MatrixTable({
                                 </button>
 
                                 {/* 4-State Status Popover Menu */}
-                              {isMenuOpen && canEditTask(task.task_name) && (
+                              {isMenuOpen && canEditTask(task.task_name, row) && (
                                 <div
                                   className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-36 glass-floating rounded-xl z-30 p-1.5 space-y-0.5 text-left text-[11px] font-sans"
                                 >
@@ -1629,14 +2482,14 @@ export function MatrixTable({
                               <span
                                 className="inline-block px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold bg-black text-white shadow-xs mt-0.5 whitespace-nowrap"
                                 title={
-                                  isCreator
+                                  rowCreator
                                     ? `Creator Worst-Case: ${worstCaseStr} | Team Buffer: ${teamStr}`
-                                    : showWorstCaseDate
+                                    : rowShowWorstCase
                                     ? `Worst-Case: ${worstCaseStr} | Team: ${teamStr}`
                                     : `Team Deadline: ${teamStr}`
                                 }
                               >
-                                {isCreator ? (
+                                {rowCreator ? (
                                   <span>
                                     {worstCaseStr}
                                     {teamStr && teamStr !== worstCaseStr && (
@@ -1644,21 +2497,21 @@ export function MatrixTable({
                                     )}
                                   </span>
                                 ) : (
-                                  <span>{teamStr || (showWorstCaseDate ? worstCaseStr : "")}</span>
+                                  <span>{teamStr || (rowShowWorstCase ? worstCaseStr : "")}</span>
                                 )}
                               </span>
                             ) : (
                               <span
                                 className="text-[10px] font-mono text-muted-foreground whitespace-nowrap mt-0.5"
                                 title={
-                                  isCreator
+                                  rowCreator
                                     ? `Creator Worst-Case: ${worstCaseStr} | Team Buffer: ${teamStr}`
-                                    : showWorstCaseDate
+                                    : rowShowWorstCase
                                     ? `Worst-Case: ${worstCaseStr} | Team: ${teamStr}`
                                     : `Team Deadline: ${teamStr}`
                                 }
                               >
-                                {isCreator ? (
+                                {rowCreator ? (
                                   <span>
                                     {worstCaseStr}
                                     {teamStr && teamStr !== worstCaseStr && (
@@ -1666,7 +2519,7 @@ export function MatrixTable({
                                     )}
                                   </span>
                                 ) : (
-                                  <span>{teamStr || (showWorstCaseDate ? worstCaseStr : "")}</span>
+                                  <span>{teamStr || (rowShowWorstCase ? worstCaseStr : "")}</span>
                                 )}
                               </span>
                             )}
@@ -1726,7 +2579,7 @@ export function MatrixTable({
                   {/* Column: Quick Link Buttons to Script & Content */}
                   <td className="py-2.5 px-3 text-center">
                     <div className="flex items-center justify-center gap-1.5">
-                      {isCreator || indexPermissions?.script_studio_access !== "none" ? (
+                      {rowCreator || rowPerms?.script_studio_access !== "none" ? (
                         <Link
                           href={row.unique_content_id ? `/scripts/${row.unique_content_id}` : "#"}
                           className={`p-1.5 rounded transition-all text-[11px] font-semibold flex items-center gap-1 ${
@@ -1784,7 +2637,7 @@ export function MatrixTable({
                   <td className="py-2.5 px-3 text-center">
                     <div className="flex items-center justify-center gap-1.5">
                       {row.is_archived ? (
-                        isCreator || indexPermissions?.archive === "edit" ? (
+                        rowCreator || rowPerms?.archive === "edit" ? (
                           <button
                             type="button"
                             onClick={() => handleArchiveClick(row, "unarchive")}
@@ -1805,7 +2658,7 @@ export function MatrixTable({
                           —
                         </span>
                       ) : canShowArchive ? (
-                        isCreator || indexPermissions?.archive === "edit" ? (
+                        rowCreator || rowPerms?.archive === "edit" ? (
                           <button
                             type="button"
                             onClick={() => handleArchiveClick(row, "archive")}
@@ -1832,7 +2685,7 @@ export function MatrixTable({
                       )}
 
                       {/* Delete Placeholder Button */}
-                      {(isCreator || titleAccess === "edit") && (
+                      {(rowCreator || rowTitleAccess === "edit") && (
                         <button
                           type="button"
                           onClick={() => onDeletePlaceholder && onDeletePlaceholder(row)}
@@ -1846,7 +2699,73 @@ export function MatrixTable({
                   </td>
                 </tr>
               );
-            })}
+            };
+
+            return groupedBuckets.map((bucket) => {
+              const isCollapsed = Boolean(collapsedGroups[bucket.key]);
+              return (
+                <React.Fragment key={bucket.key}>
+                  {groupBy !== "none" && (
+                    <tr className="bg-muted/40 hover:bg-muted/55 transition-colors">
+                      <td
+                        colSpan={visibleWorkflowTasks.length + 7}
+                        className="py-2 px-3 border-b border-border"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedGroups((p) => ({
+                              ...p,
+                              [bucket.key]: !p[bucket.key],
+                            }))
+                          }
+                          className="flex items-center gap-2 text-xs font-mono font-bold text-foreground cursor-pointer w-full text-left"
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                          )}
+                          {bucket.icon ? (
+                            <SeriesIcon
+                              icon={bucket.icon}
+                              brandColor={bucket.color}
+                              className="w-3.5 h-3.5 shrink-0"
+                            />
+                          ) : bucket.color ? (
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: bucket.color }}
+                            />
+                          ) : null}
+                          <span>{bucket.label}</span>
+                          {bucket.brandName && (
+                            <span className="text-[11px] font-normal text-muted-foreground">
+                              • {bucket.brandName}
+                            </span>
+                          )}
+                          <span className="px-2 py-0.5 rounded-full text-[10px] bg-background/80 border border-border text-muted-foreground">
+                            {bucket.rows.length}
+                          </span>
+                        </button>
+                      </td>
+                    </tr>
+                  )}
+                  {!isCollapsed && bucket.rows.map(renderDesktopRow)}
+                </React.Fragment>
+              );
+            });
+            })()}
+            {displayedRows.length === 0 && (
+              <tr>
+                <td
+                  colSpan={visibleWorkflowTasks.length + 7}
+                  className="py-12 text-center text-xs font-mono text-muted-foreground"
+                >
+                  No rows match your current filters.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -1855,7 +2774,7 @@ export function MatrixTable({
       {/* Mobile 1-Tap Stage Status Bottom Sheet (< md)                 */}
       {/* ------------------------------------------------------------- */}
       {mobileStageSheet && (() => {
-        const sheetRow = rows.find((r) => r.id === mobileStageSheet.rowId);
+        const sheetRow = searchPoolRows.find((r) => r.id === mobileStageSheet.rowId);
         if (!sheetRow) return null;
         const { task } = mobileStageSheet;
         const taskKey = task.task_name.toLowerCase();
@@ -1870,7 +2789,8 @@ export function MatrixTable({
         const isScriptStage =
           taskKey.includes("script") || task.automation_trigger === "script_studio";
         const canAccessScript =
-          isCreator || indexPermissions?.script_studio_access !== "none";
+          getRowIsCreator(sheetRow) ||
+          getRowPermissions(sheetRow)?.script_studio_access !== "none";
 
         const statusOptions: {
           status: TaskStatus;
@@ -1935,7 +2855,7 @@ export function MatrixTable({
                     {sheetRow.title || "Untitled Slot"}
                   </h4>
                   <div className="flex items-center gap-3 text-[11px] font-mono text-muted-foreground flex-wrap">
-                    {showWorstCaseDate && worstCaseStr && (
+                    {getRowShowWorstCaseDate(sheetRow) && worstCaseStr && (
                       <span>
                         Worst-case: <strong className="text-foreground">{worstCaseStr}</strong>
                       </span>
@@ -2057,12 +2977,12 @@ export function MatrixTable({
             </div>
 
             <div className="space-y-1.5 max-h-60 overflow-y-auto">
-              {miscTasks.length === 0 ? (
+              {getRowMiscTasks(activeMiscRow).length === 0 ? (
                 <div className="text-center py-4 text-muted-foreground text-xs font-mono">
                   No misc tasks configured in Settings for this Content Series.
                 </div>
               ) : (
-                miscTasks.map((task) => {
+                getRowMiscTasks(activeMiscRow).map((task) => {
                   const isDone = Boolean(
                     activeMiscRow.misc_tasks_status?.find(
                       (m) => m.task_name.toLowerCase() === task.task_name.toLowerCase()
@@ -2131,7 +3051,8 @@ export function MatrixTable({
       {/* Custom Action Items Modal / Flyout                            */}
       {/* ------------------------------------------------------------- */}
       {activeActionItemRow && (() => {
-        const liveActionRow = rows.find((r) => r.id === activeActionItemRow.id) || activeActionItemRow;
+        const liveActionRow =
+          searchPoolRows.find((r) => r.id === activeActionItemRow.id) || activeActionItemRow;
         return (
         <div
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"

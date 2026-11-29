@@ -2,33 +2,46 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { verifyPermission } from "@/lib/api-guard";
 import { ensureDefaultBrandAndBackfill } from "@/lib/brand-helpers";
+import {
+  ensureContentTypeIconColumn,
+  getSeriesIconsMap,
+  normalizeIconValue,
+  saveSeriesIcon,
+} from "@/lib/series-icon-db";
 
 export async function GET(req: NextRequest) {
   const guard = await verifyPermission("settings:manage_content_types");
   if (!guard.authorized) return guard.response;
 
   try {
-    await ensureDefaultBrandAndBackfill();
+    await Promise.all([
+      ensureDefaultBrandAndBackfill(),
+      ensureContentTypeIconColumn(),
+    ]);
 
     const { searchParams } = new URL(req.url);
     const brandId = searchParams.get("brandId");
 
-    const types = await prisma.contentType.findMany({
-      where: brandId ? { brand_id: brandId } : undefined,
-      include: {
-        brand: {
-          select: { id: true, name: true, color: true },
+    const [types, iconMap] = await Promise.all([
+      prisma.contentType.findMany({
+        where: brandId ? { brand_id: brandId } : undefined,
+        include: {
+          brand: {
+            select: { id: true, name: true, color: true },
+          },
+          workflow_tasks: {
+            orderBy: { sequence_order: "asc" },
+          },
+          misc_tasks: true,
         },
-        workflow_tasks: {
-          orderBy: { sequence_order: "asc" },
-        },
-        misc_tasks: true,
-      },
-      orderBy: { created_at: "asc" },
-    });
+        orderBy: { created_at: "asc" },
+      }),
+      getSeriesIconsMap(),
+    ]);
 
     const parsed = types.map((t) => ({
       ...t,
+      icon: (t as any).icon ?? iconMap.get(t.id) ?? null,
       upload_days: JSON.parse(t.upload_days || "[]"),
       script_default_columns: t.script_default_columns
         ? JSON.parse(t.script_default_columns)
@@ -57,6 +70,7 @@ export async function POST(req: NextRequest) {
     const {
       brand_id,
       name,
+      icon,
       prefix,
       suffix,
       id_generation_type = "date_counter",
@@ -230,8 +244,14 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    const normalizedIcon = normalizeIconValue(icon);
+    if (normalizedIcon) {
+      await saveSeriesIcon(created.id, normalizedIcon);
+    }
+
     return NextResponse.json({
       ...created,
+      icon: normalizedIcon,
       upload_days: JSON.parse(created.upload_days),
       script_default_columns: JSON.parse(created.script_default_columns || "[]"),
       default_folder_architecture: JSON.parse(created.default_folder_architecture || "[]"),

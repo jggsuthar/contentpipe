@@ -31,10 +31,22 @@ export function AppHeader() {
     count: number;
     hasMissingDetails: boolean;
   }>({ count: 0, hasMissingDetails: false });
+  const [trackerHref, setTrackerHref] = useState<string>("/tracker");
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setMounted(true);
+    try {
+      const raw = window.localStorage.getItem("contentpipe:last_tracker_route");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.href === "string" && parsed.href.startsWith("/tracker")) {
+          setTrackerHref(parsed.href);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   // Sync URL ?fullscreen=true without requiring a Suspense boundary in RootLayout
@@ -63,14 +75,22 @@ export function AppHeader() {
       const detail = (e as CustomEvent<{ active?: boolean }>).detail;
       setIsTeleprompterActive(Boolean(detail?.active));
     };
+    const handleTrackerRoute = (e: Event) => {
+      const detail = (e as CustomEvent<{ href?: string }>).detail;
+      if (detail?.href && detail.href.startsWith("/tracker")) {
+        setTrackerHref(detail.href);
+      }
+    };
 
     window.addEventListener("contentpipe:idea-bank-state", handleIdeaState);
     window.addEventListener("contentpipe:teleprompter", handleTeleprompter);
+    window.addEventListener("contentpipe:tracker-route-changed", handleTrackerRoute);
     window.dispatchEvent(new CustomEvent("contentpipe:request-idea-bank-state"));
 
     return () => {
       window.removeEventListener("contentpipe:idea-bank-state", handleIdeaState);
       window.removeEventListener("contentpipe:teleprompter", handleTeleprompter);
+      window.removeEventListener("contentpipe:tracker-route-changed", handleTrackerRoute);
     };
   }, []);
 
@@ -87,7 +107,7 @@ export function AppHeader() {
     },
     {
       label: "Tracker",
-      href: "/tracker",
+      href: trackerHref,
       icon: Table,
       active:
         pathname.startsWith("/tracker") ||
@@ -248,7 +268,7 @@ export function AppHeader() {
                     </Link>
 
                     <Link
-                      href="/tracker"
+                      href={trackerHref}
                       onClick={() => setDropdownOpen(false)}
                       className="flex items-center gap-2 w-full px-2.5 py-2 rounded-xl hover:bg-muted/60 text-foreground transition-colors duration-200"
                     >
@@ -295,6 +315,9 @@ export function AppHeader() {
                       onClick={() => {
                         setDropdownOpen(false);
                         clearAllSessionCache();
+                        try {
+                          window.localStorage.removeItem("contentpipe:last_tracker_route");
+                        } catch {}
                         signOut({ callbackUrl: "/" });
                       }}
                       className="flex items-center gap-2 w-full px-2.5 py-2 rounded-xl hover:bg-destructive/15 text-destructive font-medium transition-colors duration-200 cursor-pointer"
@@ -332,7 +355,7 @@ export function AppHeader() {
 
             {/* Tab 2: Tracker */}
             <Link
-              href="/tracker"
+              href={trackerHref}
               className={`min-h-[56px] flex flex-col items-center justify-center gap-1 px-1 py-1.5 text-[10px] font-medium transition-colors ${
                 pathname.startsWith("/tracker") ||
                 pathname.startsWith("/scripts") ||

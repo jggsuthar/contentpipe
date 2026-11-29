@@ -24,12 +24,28 @@ import {
   X,
   LayoutGrid,
   Table as TableIcon,
+  Search,
+  Bookmark,
+  BookmarkPlus,
+  RotateCcw,
 } from "lucide-react";
 import { TaskStatus } from "@/types/database";
+import {
+  GroupByKey,
+  SortRule,
+  MatrixColumnFilters,
+  EMPTY_MATRIX_FILTERS,
+  SavedTrackerView,
+  hasActiveMatrixFilters,
+  matchesSearchQuery,
+  loadSavedTrackerViews,
+  saveTrackerViews,
+} from "@/lib/unified-tracker";
 import {
   getSessionCache,
   hydrateSessionCacheFromStorage,
   setSessionCache,
+  removeSessionCache,
   invalidateDashboardCache,
 } from "@/lib/session-cache";
 import {
@@ -54,6 +70,7 @@ interface BrandOption {
 interface ContentSeriesOption {
   id: string;
   name: string;
+  icon?: string | null;
   prefix: string | null;
   brand_id?: string | null;
   brand?: { id: string; name: string; color?: string | null } | null;
@@ -72,6 +89,18 @@ interface TrackerCacheSnapshot {
   horizonMonths: number;
 }
 
+type SeriesSnapshotsMap = Record<
+  string,
+  { active?: TrackerCacheSnapshot; archive?: TrackerCacheSnapshot }
+>;
+
+interface PreloadBundleCache {
+  brands: BrandOption[];
+  contentTypes: ContentSeriesOption[];
+  horizonMonths: number;
+  seriesSnapshots: SeriesSnapshotsMap;
+}
+
 function getTrackerCacheKey(
   brandId: string | null,
   typeId: string | null,
@@ -85,29 +114,81 @@ interface IndexBoardProps {
   seriesParam?: string | null;
 }
 
+const LAST_TRACKER_STORAGE_KEY = "contentpipe:last_tracker_route";
+
+function readStoredTrackerRoute(): { brand: string | null; series: string | null } {
+  if (typeof window === "undefined") return { brand: null, series: null };
+  try {
+    const raw = window.localStorage.getItem(LAST_TRACKER_STORAGE_KEY);
+    if (!raw) return { brand: null, series: null };
+    const parsed = JSON.parse(raw);
+    return {
+      brand: typeof parsed?.brand === "string" && parsed.brand ? parsed.brand : null,
+      series: typeof parsed?.series === "string" && parsed.series ? parsed.series : null,
+    };
+  } catch {
+    return { brand: null, series: null };
+  }
+}
+
+function saveLastTrackerRoute(brandSeg: string | null, seriesSeg: string | null) {
+  if (typeof window === "undefined" || !brandSeg) return;
+  const href =
+    brandSeg === "all" && (!seriesSeg || seriesSeg === "all")
+      ? "/tracker"
+      : seriesSeg && seriesSeg !== "all"
+      ? `/tracker/${brandSeg}/${seriesSeg}`
+      : `/tracker/${brandSeg}`;
+  try {
+    window.localStorage.setItem(
+      LAST_TRACKER_STORAGE_KEY,
+      JSON.stringify({ brand: brandSeg, series: seriesSeg, href })
+    );
+    window.dispatchEvent(new CustomEvent("contentpipe:tracker-route-changed", { detail: { href } }));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps) {
   const { data: session } = useSession();
   const router = useRouter();
   const searchParams = useSearchParams();
 
+  const initialQueryBrand = searchParams?.get("brand") ?? null;
+  const initialQueryType = searchParams?.get("type") ?? null;
+  const isBareEntry =
+    brandParam === null && seriesParam === null && !initialQueryBrand && !initialQueryType;
+  const storedRoute = isBareEntry
+    ? readStoredTrackerRoute()
+    : { brand: null, series: null };
+
   const [routeBrand, setRouteBrand] = useState<string | null>(
-    brandParam ?? searchParams?.get("brand") ?? null
+    brandParam ?? initialQueryBrand ?? (isBareEntry ? storedRoute.brand || "all" : null)
   );
   const [routeSeries, setRouteSeries] = useState<string | null>(
-    seriesParam ?? searchParams?.get("type") ?? null
+    seriesParam ??
+      initialQueryType ??
+      (brandParam && !seriesParam ? "all" : isBareEntry ? storedRoute.series || "all" : null)
   );
 
   useEffect(() => {
     if (brandParam !== null || seriesParam !== null) {
       setRouteBrand(brandParam);
-      setRouteSeries(seriesParam);
+      setRouteSeries(seriesParam ?? "all");
     }
   }, [brandParam, seriesParam]);
 
   useEffect(() => {
-    if (typeof window !== "undefined" && window.location.pathname.startsWith("/tracker")) {
-      setRouteBrand(searchParams?.get("brand") ?? null);
-      setRouteSeries(searchParams?.get("type") ?? null);
+    if (typeof window === "undefined") return;
+    // Only apply ?brand=&type= query params when explicitly present on bare /tracker URLs;
+    // ignore pushState/replaceState reference updates on /tracker/[brand]/[series]
+    const path = window.location.pathname;
+    const qBrand = searchParams?.get("brand") ?? null;
+    const qType = searchParams?.get("type") ?? null;
+    if ((path === "/tracker" || path === "/tracker/") && (qBrand || qType)) {
+      setRouteBrand(qBrand || "all");
+      setRouteSeries(qType || "all");
     }
   }, [searchParams]);
 
@@ -119,12 +200,14 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
         const qBrand = sp.get("brand");
         const qType = sp.get("type");
         if (qBrand || qType) {
-          setRouteBrand(qBrand);
-          setRouteSeries(qType);
+          setRouteBrand(qBrand || "all");
+          setRouteSeries(qType || "all");
         } else {
           const parts = path.split("/").filter(Boolean); // ["tracker", brand?, series?]
-          setRouteBrand(parts[1] ? decodeURIComponent(parts[1]) : null);
-          setRouteSeries(parts[2] ? decodeURIComponent(parts[2]) : null);
+          const nextB = parts[1] ? decodeURIComponent(parts[1]) : "all";
+          const nextS = parts[2] ? decodeURIComponent(parts[2]) : "all";
+          setRouteBrand(nextB);
+          setRouteSeries(nextS);
         }
       }
     };
@@ -134,20 +217,37 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
   const selectedBrandId = routeBrand;
   const selectedTypeId = routeSeries;
-  const initialCache = getSessionCache<TrackerCacheSnapshot>(
-    getTrackerCacheKey(selectedBrandId, selectedTypeId, "active")
-  );
+  const isUnifiedView =
+    !selectedBrandId ||
+    selectedBrandId === "all" ||
+    !selectedTypeId ||
+    selectedTypeId === "all";
+  const isUnifiedViewRef = useRef(isUnifiedView);
+  isUnifiedViewRef.current = isUnifiedView;
 
-  const [loading, setLoading] = useState(!initialCache);
+  const initialPreloadCache = getSessionCache<PreloadBundleCache>("tracker:preload:bundle");
+  const initialCache =
+    !isUnifiedView
+      ? getSessionCache<TrackerCacheSnapshot>(
+          getTrackerCacheKey(selectedBrandId, selectedTypeId, "active")
+        )
+      : null;
+
+  const [loading, setLoading] = useState(
+    isUnifiedView ? !initialPreloadCache : !initialCache
+  );
   const [isSwitchingSeries, setIsSwitchingSeries] = useState(false);
   const fetchSequenceRef = useRef(0);
   const activeAbortRef = useRef<AbortController | null>(null);
-  const [brands, setBrands] = useState<BrandOption[]>(initialCache?.brands || []);
+  const preloadedHorizonRef = useRef<number | null>(null);
+  const [brands, setBrands] = useState<BrandOption[]>(
+    initialCache?.brands || initialPreloadCache?.brands || []
+  );
   const [activeBrand, setActiveBrand] = useState<BrandOption | null>(
     initialCache?.activeBrand || null
   );
   const [contentTypes, setContentTypes] = useState<ContentSeriesOption[]>(
-    initialCache?.contentTypes || []
+    initialCache?.contentTypes || initialPreloadCache?.contentTypes || []
   );
   const [activeContentType, setActiveContentType] = useState<any>(
     initialCache?.activeContentType || null
@@ -155,8 +255,14 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
   const [matrixRows, setMatrixRows] = useState<MatrixRowItem[]>(
     initialCache?.matrixRows || []
   );
+  const [allSeriesSnapshots, setAllSeriesSnapshots] = useState<SeriesSnapshotsMap>(
+    initialPreloadCache?.seriesSnapshots || {}
+  );
+  const allSeriesSnapshotsRef = useRef<SeriesSnapshotsMap>(
+    initialPreloadCache?.seriesSnapshots || {}
+  );
   const [horizonMonths, setHorizonMonths] = useState<number | null>(
-    initialCache?.horizonMonths ?? 6
+    initialCache?.horizonMonths ?? initialPreloadCache?.horizonMonths ?? 6
   );
   const [currentView, setCurrentView] = useState<"active" | "archive">("active");
   const [isCreator, setIsCreator] = useState<boolean>(initialCache?.isCreator ?? true);
@@ -170,6 +276,42 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     initialCache?.indexPermissions || null
   );
 
+  // Command Bar View Ergonomics: Instant Search, Group By, Column Sorting/Filtering & Saved Views
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [includeArchiveInSearch, setIncludeArchiveInSearch] = useState(false);
+  const [groupBy, setGroupBy] = useState<GroupByKey>("none");
+  const [sortRules, setSortRules] = useState<SortRule[]>([]);
+  const [columnFilters, setColumnFilters] =
+    useState<MatrixColumnFilters>(EMPTY_MATRIX_FILTERS);
+  const [savedViews, setSavedViews] = useState<SavedTrackerView[]>([]);
+  const [activeSavedViewId, setActiveSavedViewId] = useState<string | null>(null);
+  const [isSaveViewOpen, setIsSaveViewOpen] = useState(false);
+  const [newViewName, setNewViewName] = useState("");
+
+  useEffect(() => {
+    setSavedViews(loadSavedTrackerViews());
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (
+        e.key === "/" &&
+        !["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement)?.tagName || "") &&
+        !(e.target as HTMLElement)?.isContentEditable
+      ) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
   // 6-Month Publish Calendar State
   const [calendarMode, setCalendarMode] = useState<"closed" | "docked" | "floating" | "minimized">("closed");
 
@@ -180,6 +322,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
   const [isAddPlaceholderOpen, setIsAddPlaceholderOpen] = useState(false);
   const [addPlaceholderDate, setAddPlaceholderDate] = useState<string | undefined>(undefined);
   const [isOrganizerOpen, setIsOrganizerOpen] = useState(false);
+  const [modalSeriesId, setModalSeriesId] = useState<string | null>(null);
   const [deletingRow, setDeletingRow] = useState<MatrixRowItem | null>(null);
   const [changingPublishDateRow, setChangingPublishDateRow] = useState<MatrixRowItem | null>(null);
 
@@ -227,12 +370,211 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
   const [syncError, setSyncError] = useState<string | null>(null);
   const savedBadgeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Sync ref + SWR session cache wrapper so rapid clicks and tab switches stay in sync
+  const enrichSnapshotRows = (
+    rawRows: MatrixRowItem[],
+    snap: Pick<
+      TrackerCacheSnapshot,
+      "activeContentType" | "activeBrand" | "brands" | "isCreator" | "canInputIdeation" | "canChangePublish" | "indexPermissions"
+    >
+  ): MatrixRowItem[] => {
+    const s = snap.activeContentType;
+    if (!s) return rawRows || [];
+    const brandObj =
+      s.brand ||
+      snap.activeBrand ||
+      (snap.brands || []).find((b) => b.id === s.brand_id) ||
+      null;
+    const perms = {
+      isCreator: snap.isCreator ?? true,
+      canInputIdeation: snap.canInputIdeation ?? true,
+      canChangePublish: snap.canChangePublish ?? true,
+      indexPermissions: snap.indexPermissions || null,
+    };
+    return (rawRows || []).map((r) => ({
+      ...r,
+      series_id: r.series_id || s.id,
+      series_name: r.series_name || s.name,
+      series_icon: r.series_icon !== undefined ? r.series_icon : (s.icon ?? null),
+      brand_id: r.brand_id !== undefined ? r.brand_id : (s.brand_id || brandObj?.id || null),
+      brand_name: r.brand_name !== undefined ? r.brand_name : (brandObj?.name || null),
+      brand_color: r.brand_color !== undefined ? r.brand_color : (brandObj?.color || null),
+      series_config: r.series_config || s,
+      series_permissions: r.series_permissions || perms,
+    }));
+  };
+
+  const mergeSnapshotsIntoStore = (
+    incoming: SeriesSnapshotsMap,
+    metaBrands?: BrandOption[],
+    metaTypes?: ContentSeriesOption[],
+    metaHorizon?: number
+  ): SeriesSnapshotsMap => {
+    const nextMap: SeriesSnapshotsMap = { ...allSeriesSnapshotsRef.current };
+    for (const [sid, bundle] of Object.entries(incoming)) {
+      const prevEntry = nextMap[sid] || {};
+      const nextEntry = {
+        active: bundle.active
+          ? {
+              ...bundle.active,
+              matrixRows: enrichSnapshotRows(bundle.active.matrixRows, bundle.active),
+            }
+          : prevEntry.active,
+        archive: bundle.archive
+          ? {
+              ...bundle.archive,
+              matrixRows: enrichSnapshotRows(bundle.archive.matrixRows, bundle.archive),
+            }
+          : prevEntry.archive,
+      };
+      nextMap[sid] = nextEntry;
+
+      if (nextEntry.active && nextEntry.active.activeContentType) {
+        const snap = nextEntry.active;
+        if (snap.activeBrand?.id) {
+          setSessionCache(getTrackerCacheKey(snap.activeBrand.id, sid, "active"), snap);
+          setSessionCache(
+            getTrackerCacheKey(
+              getBrandUrlSegment(snap.activeBrand),
+              getSeriesUrlSegment(snap.activeContentType),
+              "active"
+            ),
+            snap
+          );
+        }
+      }
+      if (nextEntry.archive && nextEntry.archive.activeContentType) {
+        const snap = nextEntry.archive;
+        if (snap.activeBrand?.id) {
+          setSessionCache(getTrackerCacheKey(snap.activeBrand.id, sid, "archive"), snap, {
+            memoryOnly: true,
+          });
+          setSessionCache(
+            getTrackerCacheKey(
+              getBrandUrlSegment(snap.activeBrand),
+              getSeriesUrlSegment(snap.activeContentType),
+              "archive"
+            ),
+            snap,
+            { memoryOnly: true }
+          );
+        }
+      }
+    }
+
+    allSeriesSnapshotsRef.current = nextMap;
+    setAllSeriesSnapshots(nextMap);
+
+    setSessionCache<PreloadBundleCache>(
+      "tracker:preload:bundle",
+      {
+        brands: metaBrands || brands,
+        contentTypes: metaTypes || contentTypes,
+        horizonMonths: metaHorizon ?? horizonMonths ?? 6,
+        seriesSnapshots: nextMap,
+      },
+      { memoryOnly: true }
+    );
+    return nextMap;
+  };
+
+  const applyUnifiedRowsFromMap = (
+    brandSel: string | null,
+    view: "active" | "archive",
+    snapshotsMap: SeriesSnapshotsMap,
+    brandList: BrandOption[],
+    seriesList: ContentSeriesOption[]
+  ) => {
+    const matchedBrand =
+      brandSel && brandSel !== "all"
+        ? brandList.find((b) => b.id === brandSel || getBrandUrlSegment(b) === brandSel) || null
+        : null;
+    const scopedSeries = matchedBrand
+      ? seriesList.filter((t) => t.brand_id === matchedBrand.id)
+      : seriesList;
+
+    const combinedRows: MatrixRowItem[] = [];
+    let firstSnap: TrackerCacheSnapshot | null = null;
+    for (const ct of scopedSeries) {
+      const snap = snapshotsMap[ct.id]?.[view] || snapshotsMap[ct.id]?.active;
+      const viewSnap = snapshotsMap[ct.id]?.[view];
+      if (!firstSnap && (snap || viewSnap)) {
+        firstSnap = viewSnap || snap || null;
+      }
+      if (viewSnap) {
+        combinedRows.push(...enrichSnapshotRows(viewSnap.matrixRows || [], viewSnap));
+      }
+    }
+    combinedRows.sort(
+      (a, b) => new Date(a.publish_date).getTime() - new Date(b.publish_date).getTime()
+    );
+
+    setActiveBrand(matchedBrand);
+    if (firstSnap?.activeContentType) {
+      setActiveContentType(firstSnap.activeContentType);
+      setIsCreator(firstSnap.isCreator ?? true);
+      setCanInputIdeation(firstSnap.canInputIdeation ?? true);
+      setCanChangePublish(firstSnap.canChangePublish ?? true);
+      setIndexPermissions(firstSnap.indexPermissions || null);
+    } else if (scopedSeries.length === 0) {
+      setActiveContentType(null);
+    }
+    matrixRowsRef.current = combinedRows;
+    setMatrixRows(combinedRows);
+  };
+
+  // Sync ref + SWR session cache + multi-series snapshot store wrapper
   const applyRowsUpdate = (updater: (prev: MatrixRowItem[]) => MatrixRowItem[]) => {
     const next = updater(matrixRowsRef.current);
     matrixRowsRef.current = next;
     setMatrixRows(next);
-    if (activeContentType) {
+
+    // Sync updates back into allSeriesSnapshotsRef so Unified <-> Single switches keep edits in 0ms
+    const updatedMap: SeriesSnapshotsMap = { ...allSeriesSnapshotsRef.current };
+    const rowsBySeries = new Map<string, MatrixRowItem[]>();
+    for (const r of next) {
+      const sid = r.series_id || activeContentType?.id;
+      if (!sid) continue;
+      const list = rowsBySeries.get(sid) || [];
+      list.push(r);
+      rowsBySeries.set(sid, list);
+    }
+
+    if (isUnifiedView) {
+      const scopedBrand =
+        selectedBrandId && selectedBrandId !== "all"
+          ? brands.find(
+              (b) => b.id === selectedBrandId || getBrandUrlSegment(b) === selectedBrandId
+            ) || null
+          : null;
+      const scopedSeries = scopedBrand
+        ? contentTypes.filter((t) => t.brand_id === scopedBrand.id)
+        : contentTypes;
+
+      for (const ct of scopedSeries) {
+        const prevEntry = updatedMap[ct.id];
+        const viewSnap = prevEntry?.[currentView];
+        if (!viewSnap) continue;
+        const seriesRows = rowsBySeries.get(ct.id) || [];
+        const refreshedSnap: TrackerCacheSnapshot = { ...viewSnap, matrixRows: seriesRows };
+        updatedMap[ct.id] = { ...prevEntry, [currentView]: refreshedSnap };
+        if (viewSnap.activeBrand?.id) {
+          setSessionCache(getTrackerCacheKey(viewSnap.activeBrand.id, ct.id, currentView), refreshedSnap, {
+            memoryOnly: currentView === "archive",
+          });
+          setSessionCache(
+            getTrackerCacheKey(
+              getBrandUrlSegment(viewSnap.activeBrand),
+              getSeriesUrlSegment(viewSnap.activeContentType),
+              currentView
+            ),
+            refreshedSnap,
+            { memoryOnly: currentView === "archive" }
+          );
+        }
+      }
+      allSeriesSnapshotsRef.current = updatedMap;
+      setAllSeriesSnapshots(updatedMap);
+    } else if (activeContentType) {
       const snapshot: TrackerCacheSnapshot = {
         brands,
         activeBrand,
@@ -245,6 +587,11 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
         indexPermissions,
         horizonMonths: horizonMonths ?? 6,
       };
+      const prevEntry = updatedMap[activeContentType.id] || {};
+      updatedMap[activeContentType.id] = { ...prevEntry, [currentView]: snapshot };
+      allSeriesSnapshotsRef.current = updatedMap;
+      setAllSeriesSnapshots(updatedMap);
+
       setSessionCache(
         getTrackerCacheKey(selectedBrandId, selectedTypeId, currentView),
         snapshot
@@ -396,8 +743,22 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     };
   };
 
-  const fetchTrackerData = async (
-    typeId?: string | null,
+  const resolveRowSeriesContext = (rowOrId?: MatrixRowItem | string | null) => {
+    let row: MatrixRowItem | undefined;
+    if (typeof rowOrId === "string") {
+      const resolved = resolveItemId(rowOrId);
+      row = matrixRowsRef.current.find((r) => r.id === rowOrId || r.id === resolved);
+    } else if (rowOrId) {
+      row = rowOrId;
+    }
+    const seriesId = row?.series_id || activeContentType?.id;
+    const snap = seriesId ? allSeriesSnapshotsRef.current[seriesId]?.[currentView] : undefined;
+    const seriesConfig = row?.series_config || snap?.activeContentType || activeContentType;
+    const brandId = row?.brand_id || seriesConfig?.brand_id || activeBrand?.id;
+    return { row, seriesId, seriesConfig, brandId };
+  };
+
+  const fetchPreloadBundle = async (
     horizon?: number | null,
     view: "active" | "archive" = currentView,
     brandId?: string | null,
@@ -411,15 +772,103 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     activeAbortRef.current = controller;
 
     try {
+      const existingCount = Object.keys(allSeriesSnapshotsRef.current).length;
       if (!options?.silent) {
-        if (matrixRowsRef.current.length === 0) {
+        if (existingCount === 0 && matrixRowsRef.current.length === 0) {
           setLoading(true);
         } else {
           setIsSwitchingSeries(true);
         }
       }
-      const queryBrand = brandId !== undefined ? brandId : selectedBrandId || "";
-      const queryType = typeId !== undefined ? typeId : selectedTypeId || "";
+
+      const h = horizon ?? horizonMonths;
+      const preloadUrl = `/api/tracker/preload${h ? `?horizonMonths=${encodeURIComponent(String(h))}` : ""}`;
+      const res = await fetch(preloadUrl, { signal: controller.signal });
+      if (seq !== fetchSequenceRef.current) return;
+
+      if (res.ok) {
+        const data = await res.json();
+        if (seq !== fetchSequenceRef.current) return;
+        if (
+          options?.silent &&
+          (pendingMutationsRef.current > 0 ||
+            (options.expectedEpoch !== undefined &&
+              options.expectedEpoch !== mutationEpochRef.current))
+        ) {
+          return;
+        }
+
+        const nextBrands: BrandOption[] = data.brands || [];
+        const nextTypes: ContentSeriesOption[] = data.contentTypes || [];
+        const resolvedHorizon = data.horizonMonths || h || 6;
+
+        setBrands(nextBrands);
+        setContentTypes(nextTypes);
+        if (horizon === null || horizon === undefined) {
+          setHorizonMonths(resolvedHorizon);
+        }
+        preloadedHorizonRef.current = resolvedHorizon;
+
+        const merged = mergeSnapshotsIntoStore(
+          data.seriesSnapshots || {},
+          nextBrands,
+          nextTypes,
+          resolvedHorizon
+        );
+        const queryBrand = brandId !== undefined ? brandId : selectedBrandId;
+        applyUnifiedRowsFromMap(queryBrand, view, merged, nextBrands, nextTypes);
+
+        const matchedBrand =
+          queryBrand && queryBrand !== "all"
+            ? nextBrands.find((b) => b.id === queryBrand || getBrandUrlSegment(b) === queryBrand)
+            : null;
+        saveLastTrackerRoute(
+          matchedBrand ? getBrandUrlSegment(matchedBrand) : "all",
+          "all"
+        );
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
+      console.error("Error loading unified tracker:", err);
+    } finally {
+      if (seq === fetchSequenceRef.current) {
+        setLoading(false);
+        setIsSwitchingSeries(false);
+      }
+    }
+  };
+
+  const fetchTrackerData = async (
+    typeId?: string | null,
+    horizon?: number | null,
+    view: "active" | "archive" = currentView,
+    brandId?: string | null,
+    options?: { silent?: boolean; expectedEpoch?: number }
+  ) => {
+    const queryBrand = brandId !== undefined ? brandId : selectedBrandId || "";
+    const queryType = typeId !== undefined ? typeId : selectedTypeId || "";
+
+    // Unified All-Brands or All-Series mode uses single preload bundle
+    if (!queryBrand || queryBrand === "all" || !queryType || queryType === "all") {
+      await fetchPreloadBundle(horizon, view, queryBrand || "all", options);
+      return;
+    }
+
+    const seq = ++fetchSequenceRef.current;
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+
+    try {
+      if (!options?.silent) {
+        if (!activeContentType && matrixRowsRef.current.length === 0) {
+          setLoading(true);
+        } else {
+          setIsSwitchingSeries(true);
+        }
+      }
       const params = new URLSearchParams();
       if (queryBrand) params.set("brandId", queryBrand);
       if (queryType) params.set("contentTypeId", queryType);
@@ -453,13 +902,8 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
         setActiveBrand(data.activeBrand || null);
         setContentTypes(data.contentTypes || []);
         setActiveContentType(data.activeContentType);
-        const rows = data.matrixRows || [];
-        matrixRowsRef.current = rows;
-        setMatrixRows(rows);
-        setIsCreator(data.isCreator ?? true);
-        setCanInputIdeation(data.canInputIdeation ?? (data.isCreator ?? true));
-        setCanChangePublish(data.canChangePublish ?? (data.isCreator ?? true));
-        setIndexPermissions(data.indexPermissions || null);
+
+        const rawRows = data.matrixRows || [];
         const resolvedHorizon =
           horizon === null || horizon === undefined
             ? data.horizonMonths || data.defaultMonthsOpen || 6
@@ -468,19 +912,42 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
           setHorizonMonths(resolvedHorizon);
         }
 
-        // Persist fresh snapshot to SWR cache (under exact requested key, resolved IDs, and slug URL keys)
         const snapshot: TrackerCacheSnapshot = {
           brands: data.brands || [],
           activeBrand: data.activeBrand || null,
           contentTypes: data.contentTypes || [],
           activeContentType: data.activeContentType,
-          matrixRows: rows,
+          matrixRows: rawRows,
           isCreator: data.isCreator ?? true,
           canInputIdeation: data.canInputIdeation ?? (data.isCreator ?? true),
           canChangePublish: data.canChangePublish ?? (data.isCreator ?? true),
           indexPermissions: data.indexPermissions || null,
           horizonMonths: resolvedHorizon,
         };
+        const enrichedRows = enrichSnapshotRows(rawRows, snapshot);
+        snapshot.matrixRows = enrichedRows;
+
+        matrixRowsRef.current = enrichedRows;
+        setMatrixRows(enrichedRows);
+        setIsCreator(data.isCreator ?? true);
+        setCanInputIdeation(data.canInputIdeation ?? (data.isCreator ?? true));
+        setCanChangePublish(data.canChangePublish ?? (data.isCreator ?? true));
+        setIndexPermissions(data.indexPermissions || null);
+
+        if (data.activeContentType?.id) {
+          mergeSnapshotsIntoStore(
+            {
+              [data.activeContentType.id]: {
+                [view]: snapshot,
+              },
+            },
+            data.brands || [],
+            data.contentTypes || [],
+            resolvedHorizon
+          );
+        }
+
+        // Persist fresh snapshot to SWR cache (under exact requested key, resolved IDs, and slug URL keys)
         setSessionCache(
           getTrackerCacheKey(queryBrand || null, queryType || null, view),
           snapshot
@@ -499,6 +966,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
           const bSeg = getBrandUrlSegment(data.activeBrand);
           const sSeg = getSeriesUrlSegment(data.activeContentType);
           setSessionCache(getTrackerCacheKey(bSeg, sSeg, view), snapshot);
+          saveLastTrackerRoute(bSeg, sSeg);
 
           // Normalize bare /tracker or /tracker/[brand] URL cleanly to /tracker/brand/series
           if (typeof window !== "undefined") {
@@ -508,12 +976,40 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
             }
           }
         }
-        // Also warm default key when viewing the default Brand's first series so navbar /tracker hits 0ms
         if (
           !getSessionCache(getTrackerCacheKey(null, null, view)) ||
           (!queryBrand && !queryType)
         ) {
           setSessionCache(getTrackerCacheKey(null, null, view), snapshot);
+        }
+
+        // Single-request background preload of all remaining Brands, Series & Archive views
+        const targetHorizon = resolvedHorizon || 6;
+        if (view === "active" && preloadedHorizonRef.current !== targetHorizon) {
+          preloadedHorizonRef.current = targetHorizon;
+          const excludeId = data.activeContentType?.id || "";
+          setTimeout(() => {
+            void (async () => {
+              try {
+                const preloadUrl = `/api/tracker/preload?horizonMonths=${encodeURIComponent(
+                  String(targetHorizon)
+                )}${excludeId ? `&excludeActiveSeriesId=${encodeURIComponent(excludeId)}` : ""}`;
+                const preRes = await fetch(preloadUrl);
+                if (!preRes.ok) return;
+                const preData = await preRes.json();
+                const snapshotsBySeries = preData?.seriesSnapshots || {};
+                mergeSnapshotsIntoStore(
+                  snapshotsBySeries,
+                  preData?.brands || data.brands || [],
+                  preData?.contentTypes || data.contentTypes || [],
+                  targetHorizon
+                );
+              } catch {
+                // Non-critical background warmup; allow retry next mount/horizon change
+                preloadedHorizonRef.current = null;
+              }
+            })();
+          }, 250);
         }
       } else if (res.status === 403 && view === "archive") {
         setCurrentView("active");
@@ -588,10 +1084,17 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
             setShowSavedBadge(false);
           }, 2200);
 
-          void fetchTrackerData(seriesIdSnapshot, horizonSnapshot, viewSnapshot, brandIdSnapshot, {
-            silent: true,
-            expectedEpoch: epoch,
-          });
+          if (isUnifiedViewRef.current) {
+            void fetchPreloadBundle(horizonSnapshot, viewSnapshot, selectedBrandId, {
+              silent: true,
+              expectedEpoch: epoch,
+            });
+          } else {
+            void fetchTrackerData(seriesIdSnapshot, horizonSnapshot, viewSnapshot, brandIdSnapshot, {
+              silent: true,
+              expectedEpoch: epoch,
+            });
+          }
         }
       });
 
@@ -602,18 +1105,42 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     resolvedIdMapRef.current.clear();
     queueKeyAliasRef.current.clear();
 
+    const hasPreloadForAll =
+      Object.keys(allSeriesSnapshotsRef.current).length > 0 &&
+      preloadedHorizonRef.current === horizonMonths;
+
+    if (isUnifiedView) {
+      if (Object.keys(allSeriesSnapshotsRef.current).length > 0) {
+        applyUnifiedRowsFromMap(
+          selectedBrandId,
+          currentView,
+          allSeriesSnapshotsRef.current,
+          brands,
+          contentTypes
+        );
+        setLoading(false);
+        if (!hasPreloadForAll || currentView === "archive") {
+          fetchPreloadBundle(horizonMonths, currentView, selectedBrandId, { silent: true });
+        }
+      } else {
+        fetchPreloadBundle(horizonMonths, currentView, selectedBrandId);
+      }
+      return;
+    }
+
     const cacheKey = getTrackerCacheKey(selectedBrandId, selectedTypeId, currentView);
     const cached =
       getSessionCache<TrackerCacheSnapshot>(cacheKey) ||
       hydrateSessionCacheFromStorage<TrackerCacheSnapshot>(cacheKey);
 
     if (cached && cached.activeContentType) {
+      const enriched = enrichSnapshotRows(cached.matrixRows || [], cached);
       setBrands(cached.brands || []);
       setActiveBrand(cached.activeBrand || null);
       setContentTypes(cached.contentTypes || []);
       setActiveContentType(cached.activeContentType);
-      matrixRowsRef.current = cached.matrixRows || [];
-      setMatrixRows(cached.matrixRows || []);
+      matrixRowsRef.current = enriched;
+      setMatrixRows(enriched);
       setIsCreator(cached.isCreator ?? true);
       setCanInputIdeation(cached.canInputIdeation ?? true);
       setCanChangePublish(cached.canChangePublish ?? true);
@@ -647,10 +1174,11 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
   // Handler: Update Title (Optimistic 0ms + Queue + Temp-ID Resolution Map)
   const handleUpdateTitle = async (row: MatrixRowItem, newTitle: string) => {
-    if (!activeContentType) return;
+    const { seriesConfig, brandId } = resolveRowSeriesContext(row);
+    if (!seriesConfig) return;
 
     const clean = newTitle.trim();
-    const seriesSnapshot = activeContentType;
+    const seriesSnapshot = seriesConfig;
     const queueKey = resolveQueueKey(row.id);
 
     // Immediate optimistic UI update + recompute Ideation / Archive eligibility
@@ -678,7 +1206,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
       seriesSnapshot.id,
       horizonMonths,
       currentView,
-      activeBrand?.id,
+      brandId,
       async () => {
         const targetId = resolveItemId(row.id);
         const res = await fetch("/api/tracker/item", {
@@ -726,7 +1254,9 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
   // Handler: Swap Slots
   const handleSwapSlots = async (sourceRow: MatrixRowItem, targetRow: MatrixRowItem) => {
-    if (!activeContentType) return;
+    const { seriesId } = resolveRowSeriesContext(sourceRow);
+    const targetCtx = resolveRowSeriesContext(targetRow);
+    if (!seriesId || (targetCtx.seriesId && seriesId !== targetCtx.seriesId)) return;
 
     try {
       const res = await fetch("/api/tracker/swap", {
@@ -736,14 +1266,18 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
           source_item_id: resolveItemId(sourceRow.id),
           target_item_id: resolveItemId(targetRow.id),
           target_publish_date: targetRow.publish_date,
-          content_type_id: activeContentType.id,
+          content_type_id: seriesId,
         }),
       });
 
       if (res.ok) {
-        await fetchTrackerData(activeContentType.id, horizonMonths, currentView, undefined, {
-          silent: true,
-        });
+        await fetchTrackerData(
+          isUnifiedView ? "all" : seriesId,
+          horizonMonths,
+          currentView,
+          isUnifiedView ? selectedBrandId : sourceRow.brand_id || activeBrand?.id,
+          { silent: true }
+        );
       }
     } catch (err) {
       console.error("Error swapping slots:", err);
@@ -753,6 +1287,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
   // Handler: Toggle Action Item (Optimistic 0ms + Queue)
   const handleToggleActionItem = async (itemId: string, actionItemId: string) => {
     const targetRowId = resolveItemId(itemId);
+    const { seriesId, brandId } = resolveRowSeriesContext(itemId);
 
     applyRowsUpdate((prev) =>
       prev.map((r) =>
@@ -769,10 +1304,10 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
     enqueueRowMutation(
       itemId,
-      activeContentType?.id,
+      seriesId,
       horizonMonths,
       currentView,
-      activeBrand?.id,
+      brandId,
       async () => {
         const realId = resolveItemId(itemId);
         const res = await fetch("/api/tracker/action-items", {
@@ -795,6 +1330,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
   // Handler: Add Action Item (Optimistic 0ms + Queue)
   const handleAddActionItem = async (itemId: string, text: string) => {
     const targetRowId = resolveItemId(itemId);
+    const { seriesId, brandId } = resolveRowSeriesContext(itemId);
     const tempActionId = `temp_${Date.now()}`;
 
     applyRowsUpdate((prev) =>
@@ -813,10 +1349,10 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
     enqueueRowMutation(
       itemId,
-      activeContentType?.id,
+      seriesId,
       horizonMonths,
       currentView,
-      activeBrand?.id,
+      brandId,
       async () => {
         const realId = resolveItemId(itemId);
         const res = await fetch("/api/tracker/action-items", {
@@ -843,13 +1379,11 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     newStatus: TaskStatus,
     publishedUrl?: string
   ): Promise<{ success: boolean; error?: string }> => {
-    if (!activeContentType) return { success: false, error: "Active pipeline not found" };
+    const { row: currentRow, seriesConfig, brandId } = resolveRowSeriesContext(itemId);
+    if (!seriesConfig) return { success: false, error: "Active pipeline not found" };
 
-    const seriesSnapshot = activeContentType;
+    const seriesSnapshot = seriesConfig;
     const resolvedId = resolveItemId(itemId);
-    const currentRow = matrixRowsRef.current.find(
-      (r) => r.id === itemId || r.id === resolvedId
-    );
 
     if (!currentRow || currentRow.is_placeholder) {
       return {
@@ -945,7 +1479,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
       seriesSnapshot.id,
       horizonMonths,
       currentView,
-      activeBrand?.id,
+      brandId,
       async () => {
         const realId = resolveItemId(itemId);
         const res = await fetch("/api/tracker/task-status", {
@@ -974,6 +1508,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
   // Handler: Update Published Content Link (Optimistic 0ms + Queue)
   const handleUpdatePublishedUrl = async (itemId: string, publishedUrl: string | null) => {
     const resolvedId = resolveItemId(itemId);
+    const { seriesId, brandId } = resolveRowSeriesContext(itemId);
 
     applyRowsUpdate((prev) =>
       prev.map((r) =>
@@ -983,10 +1518,10 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
     enqueueRowMutation(
       itemId,
-      activeContentType?.id,
+      seriesId,
       horizonMonths,
       currentView,
-      activeBrand?.id,
+      brandId,
       async () => {
         const realId = resolveItemId(itemId);
         const res = await fetch("/api/tracker/item", {
@@ -1009,7 +1544,8 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
   // Handler: Toggle Misc Task Checkbox (Optimistic 0ms + Archive Recompute + Queue)
   const handleToggleMiscTask = async (itemId: string, taskName: string, isDone: boolean) => {
     const resolvedId = resolveItemId(itemId);
-    const seriesSnapshot = activeContentType;
+    const { seriesConfig, brandId } = resolveRowSeriesContext(itemId);
+    const seriesSnapshot = seriesConfig;
 
     applyRowsUpdate((prev) =>
       prev.map((r) => {
@@ -1033,7 +1569,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
       seriesSnapshot?.id,
       horizonMonths,
       currentView,
-      activeBrand?.id,
+      brandId,
       async () => {
         const realId = resolveItemId(itemId);
         const res = await fetch("/api/tracker/misc-status", {
@@ -1061,9 +1597,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     action: "archive" | "unarchive"
   ): Promise<{ success: boolean; error?: string }> => {
     const resolvedId = resolveItemId(itemId);
-    const currentRow = matrixRowsRef.current.find(
-      (r) => r.id === itemId || r.id === resolvedId
-    );
+    const { row: currentRow, seriesConfig, brandId } = resolveRowSeriesContext(itemId);
 
     if (action === "archive" && currentRow && !currentRow.is_archive_eligible) {
       return {
@@ -1079,12 +1613,28 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
       prev.filter((r) => r.id !== itemId && r.id !== resolvedId)
     );
 
+    // Clear the sibling active/archive cache for this series so toggling Active <-> Archive stays fresh
+    const oppositeView = action === "archive" ? "archive" : "active";
+    if (brandId && seriesConfig?.id) {
+      removeSessionCache(getTrackerCacheKey(brandId, seriesConfig.id, oppositeView));
+      const brandObj = brands.find((b) => b.id === brandId);
+      if (brandObj) {
+        removeSessionCache(
+          getTrackerCacheKey(
+            getBrandUrlSegment(brandObj),
+            getSeriesUrlSegment(seriesConfig),
+            oppositeView
+          )
+        );
+      }
+    }
+
     enqueueRowMutation(
       itemId,
-      activeContentType?.id,
+      seriesConfig?.id,
       horizonMonths,
       currentView,
-      activeBrand?.id,
+      brandId,
       async () => {
         const realId = resolveItemId(itemId);
         const res = await fetch("/api/tracker/archive", {
@@ -1113,136 +1663,355 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     return { success: true };
   };
 
-  // Chained Brand -> Content Series selectors
-  const seriesForActiveBrand = activeBrand
-    ? contentTypes.filter((t) => t.brand_id === activeBrand.id)
+  // Chained Brand -> Content Series selectors (supporting "All Brands" & "All Series")
+  const resolvedActiveBrand =
+    selectedBrandId && selectedBrandId !== "all"
+      ? brands.find((b) => b.id === selectedBrandId || getBrandUrlSegment(b) === selectedBrandId) ||
+        activeBrand
+      : null;
+
+  const seriesForActiveBrand = resolvedActiveBrand
+    ? contentTypes.filter((t) => t.brand_id === resolvedActiveBrand.id)
     : contentTypes;
 
-  const handleBrandChange = (nextBrandId: string) => {
-    const targetBrand = brands.find((b) => b.id === nextBrandId) || null;
-    const firstSeries = contentTypes.find((t) => t.brand_id === nextBrandId) || null;
-    const bSeg = targetBrand ? getBrandUrlSegment(targetBrand) : nextBrandId;
+  const scopedSeriesConfigs = seriesForActiveBrand
+    .map(
+      (ct) =>
+        allSeriesSnapshots[ct.id]?.[currentView]?.activeContentType ||
+        allSeriesSnapshots[ct.id]?.active?.activeContentType ||
+        (activeContentType?.id === ct.id ? activeContentType : null)
+    )
+    .filter(Boolean);
 
-    if (targetBrand) setActiveBrand(targetBrand);
-    if (firstSeries) {
-      const sSeg = getSeriesUrlSegment(firstSeries);
-      setActiveContentType((prev: any) => (prev ? { ...prev, id: firstSeries.id, name: firstSeries.name } : firstSeries));
-      const nextUrl = `/tracker/${bSeg}/${sSeg}`;
-      if (typeof window !== "undefined") {
-        window.history.pushState(null, "", nextUrl);
+  const effectiveModalSeries =
+    (modalSeriesId &&
+      (allSeriesSnapshots[modalSeriesId]?.active?.activeContentType ||
+        allSeriesSnapshots[modalSeriesId]?.[currentView]?.activeContentType)) ||
+    (isUnifiedView ? scopedSeriesConfigs[0] : activeContentType) ||
+    activeContentType;
+
+  const effectiveCanInputIdeation = isUnifiedView
+    ? canInputIdeation ||
+      scopedSeriesConfigs.some(
+        (s: any) => allSeriesSnapshots[s.id]?.[currentView]?.canInputIdeation
+      )
+    : canInputIdeation;
+
+  const effectiveArchivePermVisible = isUnifiedView
+    ? isCreator ||
+      indexPermissions?.archive !== "none" ||
+      scopedSeriesConfigs.some(
+        (s: any) =>
+          allSeriesSnapshots[s.id]?.active?.indexPermissions?.archive !== "none"
+      )
+    : isCreator || indexPermissions?.archive !== "none";
+
+  const hasBoardContent = isUnifiedView
+    ? scopedSeriesConfigs.length > 0 || matrixRows.length > 0
+    : Boolean(activeContentType);
+
+  const allSearchRows: MatrixRowItem[] = React.useMemo(() => {
+    const out: MatrixRowItem[] = [];
+    const seen = new Set<string>();
+    const poolSeries = isUnifiedView
+      ? seriesForActiveBrand
+      : activeContentType
+      ? [activeContentType]
+      : [];
+    for (const ct of poolSeries) {
+      const entry = allSeriesSnapshots[ct.id];
+      if (!entry) continue;
+      for (const snap of [entry.active, entry.archive]) {
+        if (!snap?.matrixRows) continue;
+        for (const r of enrichSnapshotRows(snap.matrixRows, snap)) {
+          if (!seen.has(r.id)) {
+            seen.add(r.id);
+            out.push(r);
+          }
+        }
       }
-      setRouteBrand(bSeg);
-      setRouteSeries(sSeg);
-    } else {
-      const nextUrl = `/tracker/${bSeg}`;
-      if (typeof window !== "undefined") {
-        window.history.pushState(null, "", nextUrl);
-      }
-      setRouteBrand(bSeg);
-      setRouteSeries(null);
+    }
+    return out;
+  }, [isUnifiedView, seriesForActiveBrand, activeContentType, allSeriesSnapshots]);
+
+  const handleApplySavedViewScope = (
+    brandScope?: string | null,
+    seriesScope?: string | null,
+    viewMode?: "active" | "archive"
+  ) => {
+    if (viewMode && viewMode !== currentView) {
+      setCurrentView(viewMode);
+    }
+    if (brandScope === undefined && seriesScope === undefined) return;
+    const targetB = brandScope || "all";
+    const targetS = seriesScope || "all";
+
+    if (targetB === selectedBrandId && targetS === selectedTypeId) return;
+
+    const matchedB =
+      targetB !== "all"
+        ? brands.find((b) => b.id === targetB || getBrandUrlSegment(b) === targetB) || null
+        : null;
+    const bSeg = matchedB ? getBrandUrlSegment(matchedB) : "all";
+    const matchedS =
+      targetS !== "all"
+        ? contentTypes.find((s) => s.id === targetS || getSeriesUrlSegment(s) === targetS) || null
+        : null;
+    const sSeg = matchedS ? getSeriesUrlSegment(matchedS) : "all";
+
+    const nextUrl =
+      bSeg === "all"
+        ? "/tracker"
+        : sSeg === "all"
+        ? `/tracker/${bSeg}`
+        : `/tracker/${bSeg}/${sSeg}`;
+    if (typeof window !== "undefined") {
+      window.history.pushState(null, "", nextUrl);
+    }
+    saveLastTrackerRoute(bSeg, sSeg);
+    setRouteBrand(bSeg);
+    setRouteSeries(sSeg);
+  };
+
+  const extraArchiveMatchesCount = React.useMemo(() => {
+    const q = searchQuery.trim();
+    if (!q || allSearchRows.length === 0) return 0;
+    const currentIds = new Set(matrixRows.map((r) => r.id));
+    return allSearchRows.filter(
+      (r) => !currentIds.has(r.id) && matchesSearchQuery(r, q)
+    ).length;
+  }, [searchQuery, allSearchRows, matrixRows]);
+
+  const filtersActive =
+    hasActiveMatrixFilters(columnFilters) ||
+    searchQuery.trim().length > 0 ||
+    groupBy !== "none";
+
+  const handleSaveCurrentView = () => {
+    const clean = newViewName.trim();
+    if (!clean) return;
+    const newView: SavedTrackerView = {
+      id: `view_${Date.now()}`,
+      name: clean,
+      brandScope: resolvedActiveBrand ? getBrandUrlSegment(resolvedActiveBrand) : "all",
+      seriesScope: isUnifiedView
+        ? "all"
+        : activeContentType
+        ? getSeriesUrlSegment(activeContentType)
+        : "all",
+      viewMode: currentView,
+      groupBy,
+      sortRules,
+      columnFilters,
+      searchQuery: searchQuery.trim() || undefined,
+    };
+    const next = [...savedViews, newView];
+    setSavedViews(next);
+    saveTrackerViews(next);
+    setActiveSavedViewId(newView.id);
+    setNewViewName("");
+    setIsSaveViewOpen(false);
+  };
+
+  const handleApplySavedView = (view: SavedTrackerView) => {
+    setActiveSavedViewId(view.id);
+    setGroupBy(view.groupBy || "none");
+    setSortRules(view.sortRules || []);
+    setColumnFilters(view.columnFilters || EMPTY_MATRIX_FILTERS);
+    setSearchQuery(view.searchQuery || "");
+    handleApplySavedViewScope(view.brandScope, view.seriesScope, view.viewMode);
+  };
+
+  const handleDeleteSavedView = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    const next = savedViews.filter((v) => v.id !== id);
+    setSavedViews(next);
+    saveTrackerViews(next);
+    if (activeSavedViewId === id) {
+      setActiveSavedViewId(null);
     }
   };
 
-  const handleSeriesChange = (nextSeriesId: string) => {
-    const targetSeries = contentTypes.find((t) => t.id === nextSeriesId) || null;
-    const currentBrand =
-      activeBrand ||
-      (targetSeries?.brand_id ? brands.find((b) => b.id === targetSeries.brand_id) : null) ||
-      null;
-    const bSeg = currentBrand ? getBrandUrlSegment(currentBrand) : selectedBrandId || "";
-    const sSeg = targetSeries ? getSeriesUrlSegment(targetSeries) : nextSeriesId;
-
-    if (targetSeries) {
-      setActiveContentType((prev: any) =>
-        prev ? { ...prev, id: targetSeries.id, name: targetSeries.name } : targetSeries
-      );
+  const resetAllViewsAndFilters = () => {
+    setActiveSavedViewId(null);
+    setColumnFilters(EMPTY_MATRIX_FILTERS);
+    setGroupBy("none");
+    setSortRules([]);
+    setSearchQuery("");
+    setIncludeArchiveInSearch(false);
+    if (selectedBrandId !== "all" || selectedTypeId !== "all") {
+      handleApplySavedViewScope("all", "all", currentView);
     }
-
-    const nextUrl = bSeg ? `/tracker/${bSeg}/${sSeg}` : `/tracker`;
-    if (typeof window !== "undefined" && bSeg) {
-      window.history.pushState(null, "", nextUrl);
-    }
-    if (bSeg) setRouteBrand(bSeg);
-    setRouteSeries(sSeg);
   };
 
   return (
     <div className="min-h-[calc(100dvh-52px)] md:h-[calc(100dvh-65px)] flex flex-col w-full md:overflow-hidden pb-20 md:pb-0">
       {/* Consolidated Frosted Command Bar */}
       <div className="shrink-0 mx-2 sm:mx-4 mt-2 sm:mt-3 mb-1.5 sm:mb-2 px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl glass-nav border border-border shadow-sm flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2 sm:gap-3 relative z-30">
-        {/* Row 1 on Mobile / Left on Desktop: Title + Chained Brand -> Series Dropdowns + Mobile Active/Archive */}
-        <div className="flex items-center justify-between md:justify-start gap-2 sm:gap-3 min-w-0 w-full md:w-auto">
-          <div className="hidden md:flex items-center gap-2 shrink-0">
+        {/* Left on Desktop / Row 1 on Mobile: Tracker Title + All Videos + Saved Views + Save View + Group By */}
+        <div className="flex items-center justify-between md:justify-start gap-2 sm:gap-2.5 min-w-0 w-full md:w-auto flex-wrap">
+          <div className="flex items-center gap-2 shrink-0">
             <h1 className="font-bold text-base tracking-tight text-foreground">Tracker</h1>
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono uppercase font-bold tracking-wider bg-primary/15 text-primary border border-primary/25">
-              {currentView === "archive" ? "Archive Vault" : "Matrix Board"}
-            </span>
             {isSwitchingSeries && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-muted text-muted-foreground">
                 <Loader2 className="w-3 h-3 animate-spin" />
-                <span>Switching...</span>
+                <span>Syncing...</span>
               </span>
             )}
           </div>
 
           <div className="h-4 w-px bg-border hidden md:block shrink-0" />
 
-          {/* Chained Brand -> Series Dropdowns */}
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 md:flex-initial">
-            {/* Brand Dropdown */}
-            <div className="flex items-center gap-1.5 min-w-0 flex-1 md:flex-initial">
-              <span
-                className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/25"
-                style={{ backgroundColor: activeBrand?.color || "#6366f1" }}
-                aria-hidden="true"
-              />
-              <span className="hidden md:inline text-[11px] font-mono uppercase tracking-wider text-muted-foreground shrink-0">
-                Brand:
-              </span>
-              <select
-                value={activeBrand?.id || ""}
-                onChange={(e) => handleBrandChange(e.target.value)}
-                aria-label="Select Brand"
-                className="h-8 px-2 sm:px-2.5 rounded-xl text-xs font-semibold font-mono glass-input cursor-pointer w-full md:w-auto md:max-w-[175px] truncate"
+          {/* Saved Views Strip & Group By Selector (in Header where Brand/Series dropdowns were) */}
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1 md:flex-initial">
+            <button
+              type="button"
+              onClick={resetAllViewsAndFilters}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold border transition-colors cursor-pointer ${
+                activeSavedViewId === null && !filtersActive && sortRules.length === 0
+                  ? "bg-primary text-primary-foreground border-primary shadow-2xs"
+                  : "bg-background/60 text-muted-foreground border-border/70 hover:text-foreground"
+              }`}
+            >
+              <Bookmark className="w-3 h-3" />
+              <span>All Videos</span>
+            </button>
+
+            {savedViews.map((sv) => {
+              const isActive = activeSavedViewId === sv.id;
+              return (
+                <div
+                  key={sv.id}
+                  onClick={() => handleApplySavedView(sv)}
+                  className={`group inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold border transition-colors cursor-pointer ${
+                    isActive
+                      ? "bg-primary text-primary-foreground border-primary shadow-2xs"
+                      : "bg-background/60 text-foreground border-border/70 hover:border-primary/40"
+                  }`}
+                >
+                  <span className="max-w-[120px] truncate">{sv.name}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => handleDeleteSavedView(e, sv.id)}
+                    className={`p-0.5 rounded-full transition-opacity cursor-pointer ${
+                      isActive
+                        ? "hover:bg-black/20 text-primary-foreground/85"
+                        : "opacity-50 group-hover:opacity-100 hover:bg-muted text-muted-foreground"
+                    }`}
+                    title={`Delete saved view "${sv.name}"`}
+                    aria-label={`Delete ${sv.name}`}
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              );
+            })}
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsSaveViewOpen((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold glass-subtle border border-dashed border-border hover:border-primary/50 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                title="Save current filters, sorting, and grouping as a reusable view"
               >
-                {brands.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
+                <BookmarkPlus className="w-3 h-3 text-primary" />
+                <span>Save View</span>
+              </button>
+
+              {isSaveViewOpen && (
+                <div className="absolute left-0 md:left-auto md:right-0 top-full mt-1.5 w-60 glass-floating rounded-2xl border border-border p-3 shadow-2xl z-50 space-y-2">
+                  <div className="text-[11px] font-bold text-foreground">Save Current View</div>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={newViewName}
+                    onChange={(e) => setNewViewName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleSaveCurrentView();
+                      } else if (e.key === "Escape") {
+                        setIsSaveViewOpen(false);
+                      }
+                    }}
+                    placeholder="e.g. Urgent Edits, YouTube Queue"
+                    className="w-full h-8 px-2.5 text-xs rounded-xl glass-input"
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setIsSaveViewOpen(false)}
+                      className="px-2 py-1 rounded-lg text-[10px] font-semibold text-muted-foreground hover:bg-muted cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!newViewName.trim()}
+                      onClick={handleSaveCurrentView}
+                      className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-40 cursor-pointer"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Group By Selector */}
+            <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-background/70 border border-border text-[11px] font-mono">
+              <Layers className="w-3 h-3 text-primary shrink-0" />
+              <span className="text-muted-foreground hidden sm:inline">Group:</span>
+              <select
+                value={groupBy}
+                onChange={(e) => setGroupBy(e.target.value as GroupByKey)}
+                aria-label="Group rows by"
+                className="bg-transparent font-semibold text-foreground focus:outline-none cursor-pointer"
+              >
+                <option value="none" className="bg-popover text-popover-foreground">
+                  Flat
+                </option>
+                <option value="series" className="bg-popover text-popover-foreground">
+                  Series
+                </option>
+                <option value="brand" className="bg-popover text-popover-foreground">
+                  Brand
+                </option>
+                <option value="stage" className="bg-popover text-popover-foreground">
+                  Stage
+                </option>
+                <option value="month" className="bg-popover text-popover-foreground">
+                  Month
+                </option>
               </select>
             </div>
 
-            <span className="text-muted-foreground/50 text-xs font-mono hidden sm:inline">/</span>
-
-            {/* Content Series Dropdown */}
-            <div className="flex items-center gap-1.5 min-w-0 flex-1 md:flex-initial">
-              <Layers className="w-3.5 h-3.5 text-primary shrink-0 hidden sm:block" />
-              <span className="hidden md:inline text-[11px] font-mono uppercase tracking-wider text-muted-foreground shrink-0">
-                Series:
-              </span>
-              <select
-                value={activeContentType?.id || ""}
-                onChange={(e) => handleSeriesChange(e.target.value)}
-                disabled={seriesForActiveBrand.length === 0}
-                aria-label="Select Content Series"
-                className="h-8 px-2 sm:px-2.5 rounded-xl text-xs font-semibold font-mono glass-input cursor-pointer w-full md:w-auto md:max-w-[195px] truncate disabled:opacity-60"
+            {sortRules.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSortRules([])}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-primary/15 text-primary border border-primary/30 text-[10px] font-mono font-semibold hover:bg-primary/25 transition-colors cursor-pointer"
+                title="Reset all column sorts"
               >
-                {seriesForActiveBrand.length === 0 ? (
-                  <option value="">No series</option>
-                ) : (
-                  seriesForActiveBrand.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} {t.prefix ? `(${t.prefix})` : ""}
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset Sort ({sortRules.length})</span>
+              </button>
+            )}
+
+            {filtersActive && (
+              <button
+                type="button"
+                onClick={resetAllViewsAndFilters}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-muted hover:bg-muted/80 border border-border text-[10px] font-mono font-semibold text-foreground transition-colors cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+                <span>Clear</span>
+              </button>
+            )}
           </div>
 
           {/* Mobile-only Compact Active / Archive Toggle in Row 1 */}
-          {(isCreator || indexPermissions?.archive !== "none") && (
+          {effectiveArchivePermVisible && (
             <div className="flex md:hidden items-center p-0.5 rounded-xl glass-subtle text-[11px] font-mono gap-0.5 shrink-0">
               <button
                 type="button"
@@ -1270,7 +2039,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
           )}
         </div>
 
-        {/* Row 2 on Mobile (single-line scrollable strip) / Right Tools on Desktop */}
+        {/* Right Tools on Desktop / Row 2 on Mobile */}
         <div className="flex items-center gap-1.5 sm:gap-2 flex-nowrap overflow-x-auto no-scrollbar md:flex-wrap md:overflow-visible w-full md:w-auto">
           {/* Mobile-only Cards | Grid View Switcher */}
           <div className="flex md:hidden items-center p-0.5 rounded-xl glass-subtle text-[11px] font-mono gap-0.5 shrink-0">
@@ -1302,11 +2071,63 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
             </button>
           </div>
 
-          {isSwitchingSeries && (
-            <span className="md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[10px] font-mono bg-muted text-muted-foreground shrink-0">
-              <Loader2 className="w-3 h-3 animate-spin" />
-            </span>
-          )}
+          {/* Compact Expand-on-Focus Search Bar (Placed directly Left of Calendar icon) */}
+          <div className="flex items-center gap-1 shrink-0">
+            <div
+              className={`relative transition-all duration-200 ease-out ${
+                isSearchFocused || searchQuery.trim().length > 0
+                  ? "w-48 sm:w-64"
+                  : "w-28 sm:w-36"
+              }`}
+            >
+              <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onFocus={() => setIsSearchFocused(true)}
+                onBlur={() => setIsSearchFocused(false)}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search..."
+                title="Search title, ID, series, remarks, action item (Ctrl+K or /)"
+                className="w-full h-8 pl-7 pr-6 rounded-xl text-xs glass-input placeholder:text-muted-foreground/70"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setIncludeArchiveInSearch(false);
+                  }}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-muted text-muted-foreground cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            {searchQuery.trim().length > 0 && allSearchRows.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIncludeArchiveInSearch((v) => !v)}
+                className={`h-8 px-2 rounded-xl text-[10px] font-mono font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  includeArchiveInSearch
+                    ? "bg-primary/20 text-primary border-primary/40"
+                    : extraArchiveMatchesCount > 0
+                    ? "bg-amber-500/15 text-amber-400 border-amber-500/35 hover:bg-amber-500/25"
+                    : "glass-subtle text-muted-foreground border-border hover:text-foreground"
+                }`}
+                title="Toggle including Archive/Active matches in search results"
+              >
+                {includeArchiveInSearch
+                  ? "+Archive On"
+                  : extraArchiveMatchesCount > 0
+                  ? `+${extraArchiveMatchesCount} ${currentView === "active" ? "Arch" : "Act"}`
+                  : `+${currentView === "active" ? "Arch" : "Act"}`}
+              </button>
+            )}
+          </div>
 
           {/* 6-Month Publish Calendar Icon Button */}
           <button
@@ -1332,7 +2153,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
           </button>
 
           {/* Desktop View Mode Toggle: Active vs Archive */}
-          {(isCreator || indexPermissions?.archive !== "none") && (
+          {effectiveArchivePermVisible && (
             <div className="hidden md:flex items-center p-1 rounded-xl glass-subtle text-xs font-mono gap-0.5 shrink-0">
               <button
                 type="button"
@@ -1380,11 +2201,12 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
           </div>
 
           {/* Add Custom Placeholder Button */}
-          {(isCreator || canInputIdeation) && currentView === "active" && (
+          {(isCreator || effectiveCanInputIdeation) && currentView === "active" && effectiveModalSeries && (
             <button
               type="button"
               onClick={() => {
                 setAddPlaceholderDate(undefined);
+                setModalSeriesId(effectiveModalSeries.id);
                 setIsAddPlaceholderOpen(true);
               }}
               className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold glass-subtle text-foreground hover:border-primary/40 flex items-center gap-1.5 transition-all duration-250 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
@@ -1396,10 +2218,13 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
           )}
 
           {/* Publish Dates Organizer Button */}
-          {isCreator && currentView === "active" && (
+          {isCreator && currentView === "active" && effectiveModalSeries && (
             <button
               type="button"
-              onClick={() => setIsOrganizerOpen(true)}
+              onClick={() => {
+                setModalSeriesId(effectiveModalSeries.id);
+                setIsOrganizerOpen(true);
+              }}
               className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold bg-primary/15 text-primary hover:bg-primary/25 border border-primary/25 flex items-center gap-1.5 transition-all duration-250 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
               title="Reorganize upcoming placeholders according to current cadence schedule"
             >
@@ -1426,15 +2251,16 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
         </div>
 
         {/* 6-Month Publish Calendar: Docked or Floating View */}
-        {calendarMode !== "closed" && activeContentType && (
+        {calendarMode !== "closed" && effectiveModalSeries && (
           <PublishCalendar
-            contentTypeId={activeContentType.id}
-            contentTypeName={activeContentType.name}
+            contentTypeId={effectiveModalSeries.id}
+            contentTypeName={effectiveModalSeries.name}
             mode={calendarMode}
             onModeChange={setCalendarMode}
             onSelectDate={(dateStr, item) => {
               if (!item) {
                 setAddPlaceholderDate(dateStr);
+                setModalSeriesId(effectiveModalSeries.id);
                 setIsAddPlaceholderOpen(true);
               }
             }}
@@ -1462,6 +2288,12 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
       {/* Main Board Body (Single Scroller) */}
       <main ref={mainRef} className="flex-1 min-h-0 overflow-x-auto md:overflow-auto w-full px-2 sm:px-4 pb-4 relative">
+        {isSwitchingSeries && (
+          <div className="sticky top-2 z-30 mx-auto w-fit mb-2 px-3.5 py-1.5 rounded-full glass-floating border border-primary/35 shadow-md flex items-center gap-2 text-xs font-mono text-foreground">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+            <span>Loading {isUnifiedView ? "all series" : activeContentType?.name || "series"}...</span>
+          </div>
+        )}
         {loading ? (
           <div className="h-full flex flex-col items-center justify-center gap-3 py-16 md:py-0">
             <Loader2 className="w-6 h-6 animate-spin text-primary" />
@@ -1469,31 +2301,44 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
               Calculating dual target dates and loading matrix...
             </span>
           </div>
-        ) : activeContentType ? (
-          <MatrixTable
-            rows={matrixRows}
-            workflowTasks={activeContentType.workflow_tasks || []}
-            miscTasks={activeContentType.misc_tasks || []}
-            contentTypeId={activeContentType.id}
-            mobileViewMode={mobileViewMode}
-            isCreator={isCreator}
-            canInputIdeation={canInputIdeation}
-            canChangePublish={canChangePublish}
-            indexPermissions={indexPermissions}
-            onUpdateTitle={handleUpdateTitle}
-            onSwapSlots={handleSwapSlots}
-            onToggleActionItem={handleToggleActionItem}
-            onAddActionItem={handleAddActionItem}
-            onUpdateTaskStatus={handleUpdateTaskStatus}
-            onUpdatePublishedUrl={handleUpdatePublishedUrl}
-            onToggleMiscTask={handleToggleMiscTask}
-            onArchiveItem={handleArchiveItem}
-            onDeletePlaceholder={(row) => setDeletingRow(row)}
-            onChangePublishDate={(row) => setChangingPublishDateRow(row)}
-          />
+        ) : hasBoardContent ? (
+          <div className={`transition-opacity duration-150 ${isSwitchingSeries ? "opacity-45 pointer-events-none" : ""}`}>
+            <MatrixTable
+              rows={matrixRows}
+              allSearchRows={allSearchRows}
+              workflowTasks={activeContentType?.workflow_tasks || []}
+              miscTasks={activeContentType?.misc_tasks || []}
+              contentTypeId={activeContentType?.id || scopedSeriesConfigs[0]?.id || ""}
+              seriesList={isUnifiedView ? scopedSeriesConfigs : activeContentType ? [activeContentType] : []}
+              brandsList={brands}
+              currentViewMode={currentView}
+              searchQuery={searchQuery}
+              includeArchiveInSearch={includeArchiveInSearch}
+              groupBy={groupBy}
+              sortRules={sortRules}
+              onChangeSortRules={setSortRules}
+              columnFilters={columnFilters}
+              onChangeColumnFilters={setColumnFilters}
+              mobileViewMode={mobileViewMode}
+              isCreator={isCreator}
+              canInputIdeation={canInputIdeation}
+              canChangePublish={canChangePublish}
+              indexPermissions={indexPermissions}
+              onUpdateTitle={handleUpdateTitle}
+              onSwapSlots={handleSwapSlots}
+              onToggleActionItem={handleToggleActionItem}
+              onAddActionItem={handleAddActionItem}
+              onUpdateTaskStatus={handleUpdateTaskStatus}
+              onUpdatePublishedUrl={handleUpdatePublishedUrl}
+              onToggleMiscTask={handleToggleMiscTask}
+              onArchiveItem={handleArchiveItem}
+              onDeletePlaceholder={(row) => setDeletingRow(row)}
+              onChangePublishDate={(row) => setChangingPublishDateRow(row)}
+            />
+          </div>
         ) : (
           <div className="h-full flex items-center justify-center text-xs text-muted-foreground px-4 text-center py-16 md:py-0">
-            No active Content Series found{activeBrand ? ` for ${activeBrand.name}` : ""}. Please visit Settings to create a Content Series.
+            No active Content Series found{resolvedActiveBrand ? ` for ${resolvedActiveBrand.name}` : ""}. Please visit Settings to create a Content Series.
           </div>
         )}
       </main>
@@ -1533,31 +2378,52 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
         </div>
       )}
 
-      {/* Add Custom Placeholder Modal */}
-      {isAddPlaceholderOpen && activeContentType && (
-        <AddPlaceholderModal
-          isOpen={isAddPlaceholderOpen}
-          onClose={() => setIsAddPlaceholderOpen(false)}
-          contentType={activeContentType}
-          initialDate={addPlaceholderDate}
-          existingRows={matrixRows}
-          onPlaceholderAdded={() => {
-            invalidateDashboardCache();
-            fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
-          }}
-        />
+      {/* Add Custom Placeholder Modal (with quick target Series switcher in Unified mode) */}
+      {isAddPlaceholderOpen && effectiveModalSeries && (
+        <>
+          {isUnifiedView && scopedSeriesConfigs.length > 1 && (
+            <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] glass-floating border border-border rounded-full px-3 py-1.5 flex items-center gap-2 shadow-xl text-xs font-mono">
+              <span className="text-muted-foreground">Target Series:</span>
+              <select
+                value={effectiveModalSeries.id}
+                onChange={(e) => setModalSeriesId(e.target.value)}
+                className="bg-transparent font-semibold text-foreground focus:outline-none cursor-pointer"
+              >
+                {scopedSeriesConfigs.map((s: any) => (
+                  <option key={s.id} value={s.id} className="bg-popover text-popover-foreground">
+                    {s.name}
+                    {s.brand?.name ? ` • ${s.brand.name}` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <AddPlaceholderModal
+            isOpen={isAddPlaceholderOpen}
+            onClose={() => setIsAddPlaceholderOpen(false)}
+            contentType={effectiveModalSeries}
+            initialDate={addPlaceholderDate}
+            existingRows={matrixRows.filter(
+              (r) => (r.series_id || effectiveModalSeries.id) === effectiveModalSeries.id
+            )}
+            onPlaceholderAdded={() => {
+              invalidateDashboardCache();
+              fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
+            }}
+          />
+        </>
       )}
 
       {/* Delete Placeholder / Content Tiered Confirmation Modal */}
-      {deletingRow && activeContentType && (
+      {deletingRow && (
         <DeletePlaceholderModal
           isOpen={!!deletingRow}
           onClose={() => setDeletingRow(null)}
           row={deletingRow}
-          contentTypeId={activeContentType.id}
-          contentSeriesName={activeContentType.name}
-          brandName={activeContentType.brand?.name || activeBrand?.name}
-          brandColor={activeContentType.brand?.color || activeBrand?.color}
+          contentTypeId={deletingRow.series_id || activeContentType?.id || ""}
+          contentSeriesName={deletingRow.series_name || activeContentType?.name}
+          brandName={deletingRow.brand_name || activeContentType?.brand?.name || resolvedActiveBrand?.name}
+          brandColor={deletingRow.brand_color || activeContentType?.brand?.color || resolvedActiveBrand?.color}
           onDeleted={() => {
             invalidateDashboardCache();
             setDeletingRow(null);
@@ -1567,15 +2433,15 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
       )}
 
       {/* Change Publish Date Double Confirmation Modal */}
-      {changingPublishDateRow && activeContentType && (
+      {changingPublishDateRow && (
         <ChangePublishDateModal
           isOpen={!!changingPublishDateRow}
           onClose={() => setChangingPublishDateRow(null)}
           row={changingPublishDateRow}
-          contentTypeId={activeContentType.id}
-          contentSeriesName={activeContentType.name}
-          brandName={activeContentType.brand?.name || activeBrand?.name}
-          brandColor={activeContentType.brand?.color || activeBrand?.color}
+          contentTypeId={changingPublishDateRow.series_id || activeContentType?.id || ""}
+          contentSeriesName={changingPublishDateRow.series_name || activeContentType?.name}
+          brandName={changingPublishDateRow.brand_name || activeContentType?.brand?.name || resolvedActiveBrand?.name}
+          brandColor={changingPublishDateRow.brand_color || activeContentType?.brand?.color || resolvedActiveBrand?.color}
           onUpdated={() => {
             invalidateDashboardCache();
             setChangingPublishDateRow(null);
@@ -1584,17 +2450,36 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
         />
       )}
 
-      {/* Publish Dates Organizer Modal */}
-      {isOrganizerOpen && activeContentType && (
-        <PublishDatesOrganizerModal
-          isOpen={isOrganizerOpen}
-          onClose={() => setIsOrganizerOpen(false)}
-          contentType={activeContentType}
-          onOrganized={() => {
-            invalidateDashboardCache();
-            fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
-          }}
-        />
+      {/* Publish Dates Organizer Modal (with quick target Series switcher in Unified mode) */}
+      {isOrganizerOpen && effectiveModalSeries && (
+        <>
+          {isUnifiedView && scopedSeriesConfigs.length > 1 && (
+            <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] glass-floating border border-border rounded-full px-3 py-1.5 flex items-center gap-2 shadow-xl text-xs font-mono">
+              <span className="text-muted-foreground">Organizing Series:</span>
+              <select
+                value={effectiveModalSeries.id}
+                onChange={(e) => setModalSeriesId(e.target.value)}
+                className="bg-transparent font-semibold text-foreground focus:outline-none cursor-pointer"
+              >
+                {scopedSeriesConfigs.map((s: any) => (
+                  <option key={s.id} value={s.id} className="bg-popover text-popover-foreground">
+                    {s.name}
+                    {s.brand?.name ? ` • ${s.brand.name}` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <PublishDatesOrganizerModal
+            isOpen={isOrganizerOpen}
+            onClose={() => setIsOrganizerOpen(false)}
+            contentType={effectiveModalSeries}
+            onOrganized={() => {
+              invalidateDashboardCache();
+              fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
+            }}
+          />
+        </>
       )}
     </div>
   );

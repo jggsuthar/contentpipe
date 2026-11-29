@@ -55,6 +55,7 @@ model ContentType {
   id                    String         @id @default(cuid())
   brand_id              String?
   name                  String         // e.g., "Shorts", "Long-Form", "Podcasts"
+  icon                  String?        // Lucide preset icon identifier (tinted with Brand color)
   prefix                String?
   suffix                String?
   id_generation_type    String         @default("sequential") // "sequential" | "date_counter" (YYMMnnn)
