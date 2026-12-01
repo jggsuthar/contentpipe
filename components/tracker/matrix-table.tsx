@@ -662,11 +662,13 @@ export function MatrixTable({
     }
   };
 
-  // Format date helper: "24 Oct"
+  // Format date helper: "DDD D/M" (e.g. "Tue 1/12")
   const formatDateDisplay = (dateStr?: string | null) => {
     if (!dateStr) return "";
     const d = new Date(dateStr);
-    return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    if (Number.isNaN(d.getTime())) return "";
+    const weekday = d.toLocaleDateString("en-US", { weekday: "short" });
+    return `${weekday} ${d.getDate()}/${d.getMonth() + 1}`;
   };
 
   // Urgency badge for unfinished tasks: Delay: {n}d (overdue) | Near (+7d -> 0d orange-to-red)
