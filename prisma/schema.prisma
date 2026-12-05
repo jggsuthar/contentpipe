@@ -56,6 +56,7 @@ model ContentType {
   brand_id              String?
   name                  String         // e.g., "Shorts", "Long-Form", "Podcasts"
   icon                  String?        // Lucide preset icon identifier (tinted with Brand color)
+  is_paused             Boolean        @default(false) // Pauses & hides series from Tracker and Dashboard while retaining all data
   prefix                String?
   suffix                String?
   id_generation_type    String         @default("sequential") // "sequential" | "date_counter" (YYMMnnn)

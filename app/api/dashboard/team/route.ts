@@ -5,6 +5,7 @@ import prisma from "@/lib/prisma";
 import { calculateTaskTargetDates, WorkflowTaskDefinition } from "@/lib/task-engine";
 import { getRoleConfigForContentType } from "@/lib/permissions";
 import { ensureDefaultBrandAndBackfill } from "@/lib/brand-helpers";
+import { ensureContentTypePausedColumn } from "@/lib/series-status-db";
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -15,7 +16,10 @@ export async function GET(req: NextRequest) {
   const userEmail = session.user.email.toLowerCase().trim();
 
   try {
-    await ensureDefaultBrandAndBackfill();
+    await Promise.all([
+      ensureDefaultBrandAndBackfill(),
+      ensureContentTypePausedColumn(),
+    ]);
     const { searchParams } = new URL(req.url);
     const brandId = searchParams.get("brandId") || "all";
 
@@ -65,9 +69,12 @@ export async function GET(req: NextRequest) {
     const scriptTargetTask = resp.scripting?.target_task_name || "Script";
     const contentSubTargetTask = resp.content_submission?.target_task_name || "Edit";
 
-    // Fetch accessible brands for this team member
+    // Fetch accessible brands for this team member (ignoring paused series)
     const allAccessibleSeries = await prisma.contentType.findMany({
-      where: assignedContentTypes.length > 0 ? { id: { in: assignedContentTypes } } : {},
+      where: {
+        is_paused: false,
+        ...(assignedContentTypes.length > 0 ? { id: { in: assignedContentTypes } } : {}),
+      },
       select: {
         brand: { select: { id: true, name: true, color: true, is_default: true } },
       },
@@ -81,8 +88,8 @@ export async function GET(req: NextRequest) {
       return a.name.localeCompare(b.name);
     });
 
-    // 2. Query all active content items for assigned Content Series (filtered by Brand if requested)
-    let contentTypesWhere: any = {};
+    // 2. Query all active content items for non-paused assigned Content Series (filtered by Brand if requested)
+    let contentTypesWhere: any = { is_paused: false };
     if (assignedContentTypes.length > 0) {
       contentTypesWhere.id = { in: assignedContentTypes };
     }
@@ -321,9 +328,12 @@ export async function GET(req: NextRequest) {
     const mySubmissions = await prisma.submission.findMany({
       where: {
         submitted_by_role_id: dbRole.id,
-        ...(brandId !== "all"
-          ? { content_item: { content_type: { brand_id: brandId } } }
-          : {}),
+        content_item: {
+          content_type: {
+            is_paused: false,
+            ...(brandId !== "all" ? { brand_id: brandId } : {}),
+          },
+        },
       },
       include: { comments: true },
     });

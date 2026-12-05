@@ -9,6 +9,7 @@ import {
 } from "@/lib/task-engine";
 import { generateFuturePublishDates } from "@/lib/cadence";
 import { getBrandUrlSegment, getSeriesUrlSegment } from "@/lib/slug-utils";
+import { ensureContentTypePausedColumn } from "@/lib/series-status-db";
 
 const MS_PER_DAY = 86_400_000;
 
@@ -42,6 +43,8 @@ export async function GET(req: Request) {
     const dateFilter =
       timeframe === "30d" ? new Date(Date.now() - 30 * MS_PER_DAY) : undefined;
 
+    await ensureContentTypePausedColumn();
+
     // Fetch all independent dashboard datasets in parallel instead of 6 sequential DB round-trips
     const [
       brands,
@@ -52,11 +55,17 @@ export async function GET(req: Request) {
       itemsWithActions,
     ] = await Promise.all([
       prisma.brand.findMany({
+        where: {
+          content_series: { some: { is_paused: false } },
+        },
         orderBy: [{ is_default: "desc" }, { created_at: "asc" }],
         select: { id: true, name: true, color: true, is_default: true },
       }),
       prisma.contentType.findMany({
-        where: brandId !== "all" ? { brand_id: brandId } : undefined,
+        where: {
+          is_paused: false,
+          ...(brandId !== "all" ? { brand_id: brandId } : {}),
+        },
         select: {
           id: true,
           name: true,
@@ -118,9 +127,14 @@ export async function GET(req: Request) {
       prisma.comment.findMany({
         where: {
           ...(dateFilter ? { created_at: { gte: dateFilter } } : {}),
-          ...(brandId !== "all"
-            ? { submission: { content_item: { content_type: { brand_id: brandId } } } }
-            : {}),
+          submission: {
+            content_item: {
+              content_type: {
+                is_paused: false,
+                ...(brandId !== "all" ? { brand_id: brandId } : {}),
+              },
+            },
+          },
         },
         select: {
           category: true,
@@ -135,9 +149,12 @@ export async function GET(req: Request) {
       prisma.submission.findMany({
         where: {
           ...(dateFilter ? { created_at: { gte: dateFilter } } : {}),
-          ...(brandId !== "all"
-            ? { content_item: { content_type: { brand_id: brandId } } }
-            : {}),
+          content_item: {
+            content_type: {
+              is_paused: false,
+              ...(brandId !== "all" ? { brand_id: brandId } : {}),
+            },
+          },
         },
         select: {
           content_item_id: true,
@@ -153,7 +170,10 @@ export async function GET(req: Request) {
         where: {
           is_in_idea_bank: false,
           custom_action_items: { not: "[]" },
-          ...(brandId !== "all" ? { content_type: { brand_id: brandId } } : {}),
+          content_type: {
+            is_paused: false,
+            ...(brandId !== "all" ? { brand_id: brandId } : {}),
+          },
         },
         select: {
           id: true,

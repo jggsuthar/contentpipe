@@ -28,6 +28,8 @@ import {
   Sparkles,
   ShieldCheck,
   Tag,
+  PauseCircle,
+  PlayCircle,
 } from "lucide-react";
 import { getRoleConfigForContentType } from "@/lib/permissions";
 import { PublishDatesOrganizerModal } from "@/components/tracker/publish-dates-organizer-modal";
@@ -37,6 +39,7 @@ import {
   hydrateSessionCacheFromStorage,
   setSessionCache,
   removeSessionCache,
+  invalidateDashboardCache,
 } from "@/lib/session-cache";
 
 const SETTINGS_SERIES_CACHE_KEY = "settings:content-types";
@@ -191,6 +194,7 @@ interface ContentTypeItem {
   } | null;
   name: string;
   icon?: string | null;
+  is_paused?: boolean;
   prefix: string | null;
   suffix: string | null;
   id_generation_type: "sequential" | "date_counter";
@@ -557,6 +561,8 @@ export function ContentTypesTab() {
   const [typeBrandId, setTypeBrandId] = useState("");
   const [typeName, setTypeName] = useState("");
   const [typeIcon, setTypeIcon] = useState<string | null>(null);
+  const [typeIsPaused, setTypeIsPaused] = useState(false);
+  const [togglingPauseId, setTogglingPauseId] = useState<string | null>(null);
   const [typePrefix, setTypePrefix] = useState("");
   const [typeSuffix, setTypeSuffix] = useState("");
   const [typeCadence, setTypeCadence] = useState<
@@ -877,6 +883,7 @@ export function ContentTypesTab() {
           brand_id: targetBrandId,
           name: typeName.trim(),
           icon: typeIcon,
+          is_paused: typeIsPaused,
           prefix: typePrefix.trim() || null,
           suffix: typeSuffix.trim() || null,
           cadence_type: typeCadence,
@@ -891,7 +898,8 @@ export function ContentTypesTab() {
         return;
       }
 
-      removeSessionCache("tracker:", true);
+      removeSessionCache("tracker", true);
+      invalidateDashboardCache();
       setIsNewTypeModalOpen(false);
       resetTypeForm();
       await fetchContentTypes(data.brand_id || targetBrandId || null, data.id, { silent: true });
@@ -920,6 +928,7 @@ export function ContentTypesTab() {
           brand_id: targetBrandId,
           name: typeName.trim(),
           icon: typeIcon,
+          is_paused: typeIsPaused,
           prefix: typePrefix.trim() || null,
           suffix: typeSuffix.trim() || null,
           cadence_type: typeCadence,
@@ -934,7 +943,8 @@ export function ContentTypesTab() {
         return;
       }
 
-      removeSessionCache("tracker:", true);
+      removeSessionCache("tracker", true);
+      invalidateDashboardCache();
       setIsEditTypeModalOpen(false);
       const updatedTarget = {
         ...selectedType,
@@ -953,6 +963,45 @@ export function ContentTypesTab() {
     } catch (err) {
       console.error("Error updating content series:", err);
       setTypeFormError("Network error updating content series.");
+    }
+  };
+
+  // Handler: Toggle Pause & Hide Content Series (stores all data intact while hiding from Tracker & Dashboard)
+  const handleTogglePauseSeries = async (series: ContentTypeItem) => {
+    if (togglingPauseId === series.id) return;
+    const nextPaused = !Boolean(series.is_paused);
+
+    try {
+      setTogglingPauseId(series.id);
+      const res = await fetch(`/api/settings/content-types/${series.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_paused: nextPaused }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setLoadError(data.error || "Failed to update series pause state.");
+        return;
+      }
+
+      const nextTypes = contentTypes.map((ct) =>
+        ct.id === series.id ? { ...ct, is_paused: nextPaused } : ct
+      );
+      setContentTypes(nextTypes);
+      setSessionCache(SETTINGS_SERIES_CACHE_KEY, {
+        brands,
+        contentTypes: nextTypes,
+        roles,
+        selectedBrandId,
+        selectedTypeId,
+      });
+      removeSessionCache("tracker", true);
+      invalidateDashboardCache();
+    } catch (err) {
+      console.error("Error toggling series pause status:", err);
+      setLoadError("Network error updating series pause status.");
+    } finally {
+      setTogglingPauseId(null);
     }
   };
 
@@ -1508,6 +1557,7 @@ export function ContentTypesTab() {
     setTypeBrandId(selectedBrand?.id || brands[0]?.id || "");
     setTypeName("");
     setTypeIcon(null);
+    setTypeIsPaused(false);
     setTypePrefix("");
     setTypeSuffix("");
     setTypeCadence("weekly");
@@ -1520,6 +1570,7 @@ export function ContentTypesTab() {
     setTypeBrandId(type.brand_id || selectedBrand?.id || brands[0]?.id || "");
     setTypeName(type.name);
     setTypeIcon(type.icon || null);
+    setTypeIsPaused(Boolean(type.is_paused));
     setTypePrefix(type.prefix || "");
     setTypeSuffix(type.suffix || "");
     setTypeCadence(type.cadence_type);
@@ -1673,6 +1724,7 @@ export function ContentTypesTab() {
             ) : (
               scopedContentTypes.map((t) => {
                 const isSelected = selectedType?.id === t.id;
+                const isPaused = Boolean(t.is_paused);
                 return (
                   <button
                     key={t.id}
@@ -1680,23 +1732,47 @@ export function ContentTypesTab() {
                     onClick={() => setSelectedTypeId(t.id)}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 cursor-pointer shrink-0 border ${
                       isSelected
-                        ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                        ? isPaused
+                          ? "bg-amber-500 text-black border-amber-500 shadow-sm"
+                          : "bg-primary text-primary-foreground border-primary shadow-sm"
+                        : isPaused
+                        ? "bg-amber-500/10 hover:bg-amber-500/15 text-foreground/80 border-dashed border-amber-500/40"
                         : "bg-background/70 hover:bg-muted text-foreground border-border"
                     }`}
                   >
                     <span>
                       <SeriesIcon
                         icon={t.icon}
-                        brandColor={isSelected ? "#ffffff" : selectedBrand?.color}
+                        brandColor={
+                          isSelected
+                            ? isPaused
+                              ? "#000000"
+                              : "#ffffff"
+                            : selectedBrand?.color
+                        }
                         className="w-3.5 h-3.5"
                       />
                     </span>
                     <span>{t.name}</span>
+                    {isPaused && (
+                      <span
+                        className={`inline-flex items-center gap-0.5 text-[9px] font-mono uppercase px-1.5 py-0.2 rounded ${
+                          isSelected
+                            ? "bg-black/15 text-black"
+                            : "bg-amber-500/20 text-amber-500"
+                        }`}
+                      >
+                        <PauseCircle className="w-2.5 h-2.5" />
+                        <span>Paused</span>
+                      </span>
+                    )}
                     {(t.prefix || t.suffix) && (
                       <span
                         className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
                           isSelected
-                            ? "bg-white/20 text-primary-foreground"
+                            ? isPaused
+                              ? "bg-black/15 text-black"
+                              : "bg-white/20 text-primary-foreground"
                             : "bg-muted text-muted-foreground"
                         }`}
                       >
@@ -1753,92 +1829,148 @@ export function ContentTypesTab() {
       {selectedType && (
         <div className="space-y-6">
           {/* 1. Series Identity & Cadence Summary Header Card */}
-          <div className="card-theme rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2.5">
-                {selectedBrand && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium glass-subtle border border-border">
-                    <span
-                      className="w-2 h-2 rounded-full"
-                      style={{ backgroundColor: selectedBrand.color || "#6366f1" }}
+          <div className="card-theme rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {selectedBrand && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium glass-subtle border border-border">
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: selectedBrand.color || "#6366f1" }}
+                      />
+                      <span>{selectedBrand.name}</span>
+                    </span>
+                  )}
+                  <h2 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
+                    <SeriesIcon
+                      icon={selectedType.icon}
+                      brandColor={selectedBrand?.color}
+                      className="w-5 h-5"
                     />
-                    <span>{selectedBrand.name}</span>
+                    <span>{selectedType.name}</span>
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-lg text-[10px] font-mono bg-muted border border-border text-muted-foreground">
+                    ID: {selectedType.prefix || "—"}001{selectedType.suffix || ""}
+                  </span>
+                  {selectedType.is_paused && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider bg-amber-500/15 text-amber-500 border border-amber-500/35">
+                      <PauseCircle className="w-3 h-3" />
+                      <span>Paused &amp; Hidden</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-primary/10 text-primary border border-primary/20 font-medium capitalize">
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>{selectedType.cadence_type} Cadence</span>
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg glass-subtle font-mono text-[11px] text-foreground">
+                    {formatCadenceSummary(selectedType)}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg glass-subtle font-mono text-[11px] text-muted-foreground">
+                    {localTasks.length} Stages • {selectedType.misc_tasks?.length || 0} Misc Checks
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {hasUnsavedChanges && (
+                  <span className="px-2.5 py-1 rounded-full text-[10px] font-mono bg-amber-500/15 text-amber-500 border border-amber-500/30 flex items-center gap-1.5 font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                    Unsaved changes
                   </span>
                 )}
-                <h2 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
-                  <SeriesIcon
-                    icon={selectedType.icon}
-                    brandColor={selectedBrand?.color}
-                    className="w-5 h-5"
-                  />
-                  <span>{selectedType.name}</span>
-                </h2>
-                <span className="px-2 py-0.5 rounded-lg text-[10px] font-mono bg-muted border border-border text-muted-foreground">
-                  ID: {selectedType.prefix || "—"}001{selectedType.suffix || ""}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-primary/10 text-primary border border-primary/20 font-medium capitalize">
-                  <Calendar className="w-3.5 h-3.5" />
-                  <span>{selectedType.cadence_type} Cadence</span>
-                </span>
-                <span className="px-2.5 py-1 rounded-lg glass-subtle font-mono text-[11px] text-foreground">
-                  {formatCadenceSummary(selectedType)}
-                </span>
-                <span className="px-2.5 py-1 rounded-lg glass-subtle font-mono text-[11px] text-muted-foreground">
-                  {localTasks.length} Stages • {selectedType.misc_tasks?.length || 0} Misc Checks
-                </span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {hasUnsavedChanges && (
-                <span className="px-2.5 py-1 rounded-full text-[10px] font-mono bg-amber-500/15 text-amber-500 border border-amber-500/30 flex items-center gap-1.5 font-semibold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                  Unsaved changes
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => openEditModal(selectedType)}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-muted hover:bg-muted/80 text-foreground border border-border flex items-center gap-1.5 transition-all cursor-pointer"
-              >
-                <Edit2 className="w-3.5 h-3.5" />
-                <span>Edit Cadence &amp; Config</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveAllChanges}
-                disabled={!hasUnsavedChanges || isSavingAll}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs ${
-                  saveSuccess
-                    ? "bg-emerald-600 text-white border border-emerald-600"
-                    : hasUnsavedChanges
-                    ? "bg-primary text-primary-foreground hover:bg-primary/90 border border-primary cursor-pointer ring-2 ring-primary/20"
-                    : "bg-muted text-muted-foreground border border-border opacity-50 cursor-not-allowed"
-                }`}
-              >
-                {isSavingAll ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : saveSuccess ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
-                <span>{saveSuccess ? "Saved!" : "Save Changes"}</span>
-              </button>
-              {contentTypes.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => handleDeleteContentType(selectedType.id)}
-                  className="p-2 rounded-xl text-xs font-medium text-destructive hover:bg-destructive/10 border border-destructive/20 transition-all cursor-pointer"
-                  title="Delete Content Series"
+                  disabled={togglingPauseId === selectedType.id}
+                  onClick={() => handleTogglePauseSeries(selectedType)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 ${
+                    selectedType.is_paused
+                      ? "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 border-emerald-500/35"
+                      : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 border-amber-500/30"
+                  }`}
+                  title={
+                    selectedType.is_paused
+                      ? "Resume this series and make it visible again on Tracker and Dashboard"
+                      : "Pause & hide this series from Tracker and Dashboard while preserving all data"
+                  }
                 >
-                  <Trash2 className="w-4 h-4" />
+                  {togglingPauseId === selectedType.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : selectedType.is_paused ? (
+                    <PlayCircle className="w-3.5 h-3.5" />
+                  ) : (
+                    <PauseCircle className="w-3.5 h-3.5" />
+                  )}
+                  <span>{selectedType.is_paused ? "Resume Series" : "Pause & Hide"}</span>
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => openEditModal(selectedType)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-muted hover:bg-muted/80 text-foreground border border-border flex items-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                  <span>Edit Cadence &amp; Config</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAllChanges}
+                  disabled={!hasUnsavedChanges || isSavingAll}
+                  className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs ${
+                    saveSuccess
+                      ? "bg-emerald-600 text-white border border-emerald-600"
+                      : hasUnsavedChanges
+                      ? "bg-primary text-primary-foreground hover:bg-primary/90 border border-primary cursor-pointer ring-2 ring-primary/20"
+                      : "bg-muted text-muted-foreground border border-border opacity-50 cursor-not-allowed"
+                  }`}
+                >
+                  {isSavingAll ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : saveSuccess ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>{saveSuccess ? "Saved!" : "Save Changes"}</span>
+                </button>
+                {contentTypes.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteContentType(selectedType.id)}
+                    className="p-2 rounded-xl text-xs font-medium text-destructive hover:bg-destructive/10 border border-destructive/20 transition-all cursor-pointer"
+                    title="Delete Content Series"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
             </div>
+
+            {selectedType.is_paused && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-muted-foreground">
+                  <EyeOff className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-foreground">Series is paused &amp; hidden:</strong>{" "}
+                    All videos, scripts, tasks, submissions, and Drive folders remain safely stored
+                    in the database, while this series is hidden from both{" "}
+                    <strong className="text-foreground">Tracker</strong> and{" "}
+                    <strong className="text-foreground">Dashboard</strong>.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={togglingPauseId === selectedType.id}
+                  onClick={() => handleTogglePauseSeries(selectedType)}
+                  className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500 text-white hover:bg-emerald-400 transition-colors cursor-pointer shrink-0 flex items-center gap-1.5 self-start sm:self-auto"
+                >
+                  <PlayCircle className="w-3.5 h-3.5" />
+                  <span>Resume Series</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* 2. Streamlined Sequential Workflow Pipeline Card */}
@@ -2911,6 +3043,25 @@ export function ContentTypesTab() {
                 onChange={setTypeUploadDays}
               />
 
+              <label className="flex items-start gap-3 p-3 rounded-xl border border-border bg-muted/40 hover:bg-muted/60 cursor-pointer transition-colors">
+                <input
+                  type="checkbox"
+                  checked={typeIsPaused}
+                  onChange={(e) => setTypeIsPaused(e.target.checked)}
+                  className="mt-0.5 rounded border-border accent-amber-500 cursor-pointer"
+                />
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-foreground flex items-center gap-1.5">
+                    <PauseCircle className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Pause &amp; Hide Series</span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Keeps all existing data, videos, scripts, and Drive folders safely stored while
+                    hiding this series from Tracker and Dashboard.
+                  </p>
+                </div>
+              </label>
+
               <div className="pt-3 border-t border-border flex justify-end gap-2">
                 <button
                   type="button"
@@ -3033,6 +3184,25 @@ export function ContentTypesTab() {
                 uploadDays={typeUploadDays}
                 onChange={setTypeUploadDays}
               />
+
+              <label className="flex items-start gap-3 p-3 rounded-xl border border-border bg-muted/40 hover:bg-muted/60 cursor-pointer transition-colors">
+                <input
+                  type="checkbox"
+                  checked={typeIsPaused}
+                  onChange={(e) => setTypeIsPaused(e.target.checked)}
+                  className="mt-0.5 rounded border-border accent-amber-500 cursor-pointer"
+                />
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-foreground flex items-center gap-1.5">
+                    <PauseCircle className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Pause &amp; Hide Series</span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Keeps all existing data, videos, scripts, and Drive folders safely stored while
+                    hiding this series from Tracker and Dashboard.
+                  </p>
+                </div>
+              </label>
 
               <div className="pt-3 border-t border-border flex justify-end gap-2">
                 <button

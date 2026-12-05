@@ -13,6 +13,7 @@ import {
   ensureContentTypeIconColumn,
   getSeriesIconsMap,
 } from "@/lib/series-icon-db";
+import { ensureContentTypePausedColumn } from "@/lib/series-status-db";
 
 /**
  * Single-request background preload endpoint that fetches ALL allowed Brands,
@@ -31,7 +32,10 @@ export async function GET(req: NextRequest) {
     const horizonParam = searchParams.get("horizonMonths");
     const excludeActiveSeriesId = searchParams.get("excludeActiveSeriesId");
 
-    await ensureContentTypeIconColumn();
+    await Promise.all([
+      ensureContentTypeIconColumn(),
+      ensureContentTypePausedColumn(),
+    ]);
 
     const [settings, allBrands, allContentTypes, userProfile] = await Promise.all([
       prisma.creatorSettings.findUnique({ where: { id: "default" } }),
@@ -47,6 +51,7 @@ export async function GET(req: NextRequest) {
         },
       }),
       prisma.contentType.findMany({
+        where: { is_paused: false },
         orderBy: { created_at: "asc" },
         include: {
           brand: { select: { id: true, name: true, color: true, slug: true } },
@@ -74,9 +79,7 @@ export async function GET(req: NextRequest) {
     const allowedBrandIds = new Set(
       allowedSeries.map((t) => t.brand_id).filter(Boolean) as string[]
     );
-    const allowedBrands = isCreator
-      ? allBrands
-      : allBrands.filter((b) => allowedBrandIds.has(b.id));
+    const allowedBrands = allBrands.filter((b) => allowedBrandIds.has(b.id));
 
     const iconMap = await getSeriesIconsMap();
 

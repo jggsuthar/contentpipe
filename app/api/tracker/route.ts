@@ -11,7 +11,11 @@ import {
   buildActiveMatrixRows,
   buildArchiveMatrixRows,
 } from "@/lib/tracker-matrix";
-import { getSeriesIconsMap } from "@/lib/series-icon-db";
+import {
+  ensureContentTypeIconColumn,
+  getSeriesIconsMap,
+} from "@/lib/series-icon-db";
+import { ensureContentTypePausedColumn } from "@/lib/series-status-db";
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -27,6 +31,11 @@ export async function GET(req: NextRequest) {
     const contentTypeId = searchParams.get("contentTypeId");
     const horizonParam = searchParams.get("horizonMonths");
     const viewParam = searchParams.get("view") || "active"; // "active" | "archive"
+
+    await Promise.all([
+      ensureContentTypeIconColumn(),
+      ensureContentTypePausedColumn(),
+    ]);
 
     // 1. Run startup backfill, settings, brands, content series & user profile in parallel
     const [, settings, allBrands, allContentTypes, userProfile] = await Promise.all([
@@ -44,6 +53,7 @@ export async function GET(req: NextRequest) {
         },
       }),
       prisma.contentType.findMany({
+        where: { is_paused: false },
         orderBy: { created_at: "asc" },
         select: {
           id: true,
@@ -78,13 +88,11 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Team members only see Brands that contain at least one Content Series they have access to
+    // Only show Brands that contain at least one accessible non-paused Content Series
     const allowedBrandIds = new Set(
       allowedContentTypes.map((t) => t.brand_id).filter(Boolean) as string[]
     );
-    const allowedBrands = isCreator
-      ? allBrands
-      : allBrands.filter((b) => allowedBrandIds.has(b.id));
+    const allowedBrands = allBrands.filter((b) => allowedBrandIds.has(b.id));
 
     if (allowedContentTypes.length === 0) {
       const fallbackBrand =

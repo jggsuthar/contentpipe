@@ -3,10 +3,12 @@ import prisma from "@/lib/prisma";
 import { verifyPermission } from "@/lib/api-guard";
 import { ensureDefaultBrandAndBackfill } from "@/lib/brand-helpers";
 import {
+  ensureContentTypeIconColumn,
   getSeriesIconsMap,
   normalizeIconValue,
   saveSeriesIcon,
 } from "@/lib/series-icon-db";
+import { ensureContentTypePausedColumn } from "@/lib/series-status-db";
 
 async function handleUpdate(
   req: NextRequest,
@@ -16,6 +18,10 @@ async function handleUpdate(
   if (!guard.authorized) return guard.response;
 
   try {
+    await Promise.all([
+      ensureContentTypeIconColumn(),
+      ensureContentTypePausedColumn(),
+    ]);
     const { id } = await params;
     const defaultBrand = await ensureDefaultBrandAndBackfill();
 
@@ -34,6 +40,7 @@ async function handleUpdate(
       brand_id,
       name,
       icon,
+      is_paused,
       prefix,
       suffix,
       id_generation_type,
@@ -132,6 +139,7 @@ async function handleUpdate(
       data: {
         brand_id: nextBrandId,
         name: nextName,
+        is_paused: typeof is_paused === "boolean" ? is_paused : undefined,
         prefix: prefix !== undefined ? prefix?.trim() || null : undefined,
         suffix: suffix !== undefined ? suffix?.trim() || null : undefined,
         id_generation_type:
@@ -214,6 +222,10 @@ export async function DELETE(
   if (!guard.authorized) return guard.response;
 
   try {
+    await Promise.all([
+      ensureContentTypeIconColumn(),
+      ensureContentTypePausedColumn(),
+    ]);
     const { id } = await params;
     await prisma.contentType.delete({
       where: { id },

@@ -8,6 +8,7 @@ import {
   normalizeIconValue,
   saveSeriesIcon,
 } from "@/lib/series-icon-db";
+import { ensureContentTypePausedColumn } from "@/lib/series-status-db";
 
 export async function GET(req: NextRequest) {
   const guard = await verifyPermission("settings:manage_content_types");
@@ -17,6 +18,7 @@ export async function GET(req: NextRequest) {
     await Promise.all([
       ensureDefaultBrandAndBackfill(),
       ensureContentTypeIconColumn(),
+      ensureContentTypePausedColumn(),
     ]);
 
     const { searchParams } = new URL(req.url);
@@ -67,10 +69,15 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
+    await Promise.all([
+      ensureContentTypeIconColumn(),
+      ensureContentTypePausedColumn(),
+    ]);
     const {
       brand_id,
       name,
       icon,
+      is_paused = false,
       prefix,
       suffix,
       id_generation_type = "date_counter",
@@ -164,6 +171,7 @@ export async function POST(req: NextRequest) {
       data: {
         brand_id: targetBrandId,
         name: trimmedName,
+        is_paused: Boolean(is_paused),
         prefix: prefix?.trim() || null,
         suffix: suffix?.trim() || null,
         id_generation_type,
