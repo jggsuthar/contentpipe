@@ -266,6 +266,7 @@ model CreatorSettings {
   default_id_generation_type String   @default("date_counter") // "sequential" | "date_counter"
   default_theme              String   @default("theme-industrial")
   feedback_categories        String   @default("[\"Pacing / Dead Air\",\"Audio / SFX\",\"B-Roll / Visuals\",\"Typography\",\"Retention Hook\",\"SOP Miss\"]")
+  teleprompter_config        String?  // JSON: TeleprompterConfig (Tag Register & unwrapped text settings)
   drive_refresh_token        String?
   updated_at                 DateTime @updatedAt
 

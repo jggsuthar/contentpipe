@@ -22,6 +22,12 @@ import {
   extractNotesPagesForTeleprompter,
   hasNotesContent,
 } from "@/lib/notes-utils";
+import {
+  DEFAULT_TELEPROMPTER_CONFIG,
+  TeleprompterConfig,
+  buildTeleprompterTagCss,
+  resolveTagStyleForSurface,
+} from "@/lib/teleprompter-config";
 import { useTheme } from "@/components/providers/theme-provider";
 
 interface TeleprompterViewProps {
@@ -29,6 +35,7 @@ interface TeleprompterViewProps {
   columns?: ScriptColumnSchema[];
   notesText?: string;
   isNotesMainScript?: boolean;
+  teleprompterConfig?: TeleprompterConfig;
   videoTitle: string;
   uniqueContentId: string | null;
   onRefreshScript?: () => Promise<void> | void;
@@ -42,6 +49,7 @@ export function TeleprompterView({
   columns = [],
   notesText = "",
   isNotesMainScript = false,
+  teleprompterConfig = DEFAULT_TELEPROMPTER_CONFIG,
   videoTitle,
   uniqueContentId,
   onRefreshScript,
@@ -54,10 +62,30 @@ export function TeleprompterView({
   const notesHasText = useMemo(() => hasNotesContent(notesText), [notesText]);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
+  // Surface color mode: defaults automatically to active app theme ("theme-dark" | "theme-bright"),
+  // with 1-click manual override for glass beamsplitter rigs needing dark background during daytime.
+  const [surfaceOverride, setSurfaceOverride] = useState<"dark" | "bright" | null>(null);
+  const isDarkSurface =
+    surfaceOverride !== null ? surfaceOverride === "dark" : theme === "theme-dark";
+  const activeSurface: "dark" | "light" = isDarkSurface ? "dark" : "light";
+
   const notesPages = useMemo(
-    () => extractNotesPagesForTeleprompter(notesText),
-    [notesText]
+    () => extractNotesPagesForTeleprompter(notesText, teleprompterConfig, activeSurface),
+    [notesText, teleprompterConfig, activeSurface]
   );
+
+  const teleprompterTagCss = useMemo(
+    () => buildTeleprompterTagCss(teleprompterConfig, activeSurface, ".cp-teleprompter-notes"),
+    [teleprompterConfig, activeSurface]
+  );
+
+  const activeLegendTags = useMemo(() => {
+    const matchedIds = new Set<string>();
+    for (const p of notesPages) {
+      for (const id of p.matchedTagIds) matchedIds.add(id);
+    }
+    return teleprompterConfig.tags.filter((t) => t.enabled && matchedIds.has(t.id));
+  }, [notesPages, teleprompterConfig.tags]);
 
   // Identify dynamic dialogue & roll columns
   const dialogueColId = useMemo(() => {
@@ -160,12 +188,6 @@ export function TeleprompterView({
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [onRefreshScript]);
-
-  // Surface color mode: defaults automatically to active app theme ("theme-dark" | "theme-bright"),
-  // with 1-click manual override for glass beamsplitter rigs needing dark background during daytime.
-  const [surfaceOverride, setSurfaceOverride] = useState<"dark" | "bright" | null>(null);
-  const isDarkSurface =
-    surfaceOverride !== null ? surfaceOverride === "dark" : theme === "theme-dark";
 
   // Teleprompter Controls
   const [isPlaying, setIsPlaying] = useState(false);
@@ -687,47 +709,41 @@ export function TeleprompterView({
                 </div>
               ) : (
                 <>
-                  {notesPages.some((p) => p.hasDialogueHighlights || p.hasTabAnnotations) && (
+                  {teleprompterTagCss && <style>{teleprompterTagCss}</style>}
+                  {activeLegendTags.length > 0 && (
                     <div
-                      className={`mb-4 px-4 flex flex-wrap items-center gap-3 text-[11px] font-mono select-none ${palette.muted}`}
+                      className={`mb-4 px-4 flex flex-wrap items-center gap-2.5 text-[11px] font-mono select-none ${palette.muted}`}
                     >
-                      {notesPages.some((p) => p.hasDialogueHighlights) && (
-                        <span className="inline-flex items-center gap-1.5">
+                      {activeLegendTags.map((tag) => {
+                        const st = resolveTagStyleForSurface(tag, activeSurface);
+                        return (
                           <span
-                            className={`inline-block px-2 py-0.5 rounded font-semibold ${
-                              isDarkSurface
-                                ? "bg-emerald-500/25 text-white border-b-2 border-emerald-400/70"
-                                : "bg-amber-300/55 text-slate-950 border-b-2 border-amber-500/80"
-                            }`}
+                            key={tag.id}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-semibold"
+                            style={{
+                              backgroundColor: st.badgeBgColor,
+                              color: st.badgeTextColor,
+                            }}
                           >
-                            {"{Spoken Dialogue}"}
+                            <span>{tag.name}</span>
                           </span>
-                        </span>
+                        );
+                      })}
+                      {teleprompterConfig.dimUnwrappedText && (
+                        <span>vs. Script Meta / Cues</span>
                       )}
-                      {notesPages.some((p) => p.hasTabAnnotations) && (
-                        <span className="inline-flex items-center gap-1.5">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold ${
-                              isDarkSurface
-                                ? "bg-sky-500/20 text-sky-200 border border-dashed border-sky-400/70"
-                                : "bg-sky-200/70 text-sky-950 border border-dashed border-sky-500/80"
-                            }`}
-                          >
-                            <span>✎ TAB</span>
-                            <span>Tablet Draw Cue</span>
-                          </span>
-                        </span>
-                      )}
-                      <span>vs. Script Meta / Cues</span>
                     </div>
                   )}
                   {notesPages.map((page) => {
-                    const hasAnyMarkers = page.hasDialogueHighlights || page.hasTabAnnotations;
-                    const dialogueHighlightClasses = hasAnyMarkers
-                      ? isDarkSurface
-                        ? "text-slate-400/85 font-normal [&_.cp-dialogue-highlight]:text-white [&_.cp-dialogue-highlight]:font-semibold [&_.cp-dialogue-highlight]:bg-emerald-500/25 [&_.cp-dialogue-highlight]:border-b-2 [&_.cp-dialogue-highlight]:border-emerald-400/70 [&_.cp-dialogue-highlight]:rounded-sm [&_.cp-dialogue-highlight]:px-[3px] [&_.cp-dialogue-highlight]:py-0.5 [&_.cp-dialogue-highlight]:[box-decoration-break:clone] [&_.cp-dialogue-brace]:text-emerald-300/65 [&_.cp-dialogue-brace]:bg-emerald-500/20 [&_.cp-dialogue-brace]:text-[0.8em] [&_.cp-dialogue-brace]:font-mono [&_.cp-dialogue-brace]:px-0.5 [&_.cp-dialogue-brace]:rounded-sm [&_.cp-tab-annotation]:text-sky-100 [&_.cp-tab-annotation]:italic [&_.cp-tab-annotation]:font-medium [&_.cp-tab-annotation]:bg-sky-500/20 [&_.cp-tab-annotation]:border [&_.cp-tab-annotation]:border-dashed [&_.cp-tab-annotation]:border-sky-400/65 [&_.cp-tab-annotation]:rounded-md [&_.cp-tab-annotation]:px-1.5 [&_.cp-tab-annotation]:py-0.5 [&_.cp-tab-annotation]:[box-decoration-break:clone] [&_.cp-tab-annotation-tag]:inline-block [&_.cp-tab-annotation-tag]:align-middle [&_.cp-tab-annotation-tag]:mr-1.5 [&_.cp-tab-annotation-tag]:px-1.5 [&_.cp-tab-annotation-tag]:py-0.5 [&_.cp-tab-annotation-tag]:rounded [&_.cp-tab-annotation-tag]:bg-sky-400 [&_.cp-tab-annotation-tag]:text-slate-950 [&_.cp-tab-annotation-tag]:font-mono [&_.cp-tab-annotation-tag]:font-bold [&_.cp-tab-annotation-tag]:not-italic [&_.cp-tab-annotation-tag]:text-[0.48em] [&_.cp-tab-annotation-tag]:tracking-wider"
-                        : "text-slate-500 font-normal [&_.cp-dialogue-highlight]:text-slate-950 [&_.cp-dialogue-highlight]:font-semibold [&_.cp-dialogue-highlight]:bg-amber-300/55 [&_.cp-dialogue-highlight]:border-b-2 [&_.cp-dialogue-highlight]:border-amber-500/80 [&_.cp-dialogue-highlight]:rounded-sm [&_.cp-dialogue-highlight]:px-[3px] [&_.cp-dialogue-highlight]:py-0.5 [&_.cp-dialogue-highlight]:[box-decoration-break:clone] [&_.cp-dialogue-brace]:text-amber-700/70 [&_.cp-dialogue-brace]:bg-amber-300/45 [&_.cp-dialogue-brace]:text-[0.8em] [&_.cp-dialogue-brace]:font-mono [&_.cp-dialogue-brace]:px-0.5 [&_.cp-dialogue-brace]:rounded-sm [&_.cp-tab-annotation]:text-sky-950 [&_.cp-tab-annotation]:italic [&_.cp-tab-annotation]:font-medium [&_.cp-tab-annotation]:bg-sky-200/70 [&_.cp-tab-annotation]:border [&_.cp-tab-annotation]:border-dashed [&_.cp-tab-annotation]:border-sky-500/80 [&_.cp-tab-annotation]:rounded-md [&_.cp-tab-annotation]:px-1.5 [&_.cp-tab-annotation]:py-0.5 [&_.cp-tab-annotation]:[box-decoration-break:clone] [&_.cp-tab-annotation-tag]:inline-block [&_.cp-tab-annotation-tag]:align-middle [&_.cp-tab-annotation-tag]:mr-1.5 [&_.cp-tab-annotation-tag]:px-1.5 [&_.cp-tab-annotation-tag]:py-0.5 [&_.cp-tab-annotation-tag]:rounded [&_.cp-tab-annotation-tag]:bg-sky-600 [&_.cp-tab-annotation-tag]:text-white [&_.cp-tab-annotation-tag]:font-mono [&_.cp-tab-annotation-tag]:font-bold [&_.cp-tab-annotation-tag]:not-italic [&_.cp-tab-annotation-tag]:text-[0.48em] [&_.cp-tab-annotation-tag]:tracking-wider"
-                      : "font-medium";
+                    const shouldDimUnwrapped =
+                      teleprompterConfig.dimUnwrappedText && page.matchedTagIds.length > 0;
+                    const unwrappedStyle: React.CSSProperties | undefined = shouldDimUnwrapped
+                      ? {
+                          color: isDarkSurface
+                            ? `rgba(248, 250, 252, ${teleprompterConfig.unwrappedOpacity / 100})`
+                            : `rgba(15, 23, 42, ${teleprompterConfig.unwrappedOpacity / 100})`,
+                        }
+                      : undefined;
 
                     return (
                       <div
@@ -742,7 +758,10 @@ export function TeleprompterView({
                           </div>
                         )}
                         <div
-                          className={`tracking-wide antialiased break-words space-y-4 ${dialogueHighlightClasses} [&_h1]:text-[1.4em] [&_h1]:font-extrabold [&_h1]:leading-tight [&_h2]:text-[1.22em] [&_h2]:font-bold [&_h2]:leading-tight [&_h3]:text-[1.1em] [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-8 [&_ol]:list-decimal [&_ol]:pl-8 [&_li]:my-1.5 [&_blockquote]:border-l-4 [&_blockquote]:pl-4 [&_blockquote]:italic [&_blockquote]:opacity-85 ${
+                          style={unwrappedStyle}
+                          className={`cp-teleprompter-notes tracking-wide antialiased break-words space-y-4 ${
+                            shouldDimUnwrapped ? "font-normal" : "font-medium"
+                          } [&_h1]:text-[1.4em] [&_h1]:font-extrabold [&_h1]:leading-tight [&_h2]:text-[1.22em] [&_h2]:font-bold [&_h2]:leading-tight [&_h3]:text-[1.1em] [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-8 [&_ol]:list-decimal [&_ol]:pl-8 [&_li]:my-1.5 [&_blockquote]:border-l-4 [&_blockquote]:pl-4 [&_blockquote]:italic [&_blockquote]:opacity-85 ${
                             textAlign === "center"
                               ? "[&_ul]:inline-block [&_ul]:text-left [&_ol]:inline-block [&_ol]:text-left"
                               : ""

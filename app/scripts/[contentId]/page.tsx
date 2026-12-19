@@ -15,6 +15,11 @@ import {
   ScriptLifecycleStatus,
 } from "@/types/database";
 import { extractNotesPlainText } from "@/lib/notes-utils";
+import {
+  DEFAULT_TELEPROMPTER_CONFIG,
+  TeleprompterConfig,
+  normalizeTeleprompterConfig,
+} from "@/lib/teleprompter-config";
 
 export default function ScriptStudioPage({
   params,
@@ -37,6 +42,9 @@ export default function ScriptStudioPage({
   const [customNotes, setCustomNotes] = useState<string>("");
   const [comments, setComments] = useState<ScriptComment[]>([]);
   const [feedbackCategories, setFeedbackCategories] = useState<string[]>([]);
+  const [teleprompterConfig, setTeleprompterConfig] = useState<TeleprompterConfig>(
+    DEFAULT_TELEPROMPTER_CONFIG
+  );
   const [userPermissions, setUserPermissions] = useState<any>({
     canEdit: false,
     canSubmit: false,
@@ -202,6 +210,9 @@ export default function ScriptStudioPage({
       setCustomNotes(loadedNotes);
       setComments(data.script.comments || []);
       setFeedbackCategories(data.feedbackCategories || []);
+      if (data.teleprompterConfig) {
+        setTeleprompterConfig(normalizeTeleprompterConfig(data.teleprompterConfig));
+      }
       setUserPermissions(data.userPermissions || {});
       setSaveStatus("saved");
 
@@ -569,6 +580,7 @@ export default function ScriptStudioPage({
         columns={columns}
         notesText={customNotes}
         isNotesMainScript={isNotesMainScript}
+        teleprompterConfig={teleprompterConfig}
         videoTitle={contentItem?.title || "Video Script"}
         uniqueContentId={contentItem?.unique_content_id}
         onRefreshScript={() => fetchScriptData({ silent: true })}
@@ -678,6 +690,7 @@ export default function ScriptStudioPage({
                     notes={customNotes}
                     canEdit={userPermissions.canEdit}
                     onUpdateNotes={handleUpdateNotes}
+                    teleprompterConfig={teleprompterConfig}
                     isMainScript={isNotesMainScript}
                     onToggleMainScript={handleToggleNotesMainScript}
                     isMinimized={isNotesMinimized}

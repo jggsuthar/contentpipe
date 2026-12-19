@@ -9,19 +9,21 @@ import { DefaultsTab } from "@/components/settings/defaults-tab";
 import { ContentTypesTab } from "@/components/settings/content-types-tab";
 import { RolesTab } from "@/components/settings/roles-tab";
 import { DataMigrationTab } from "@/components/settings/data-migration-tab";
+import { TeleprompterTab } from "@/components/settings/teleprompter-tab";
 import {
   Clapperboard,
   Sliders,
   Layers,
   Users,
   Database,
+  MonitorPlay,
   ArrowLeft,
   LogOut,
   ShieldCheck,
   Loader2,
 } from "lucide-react";
 
-type TabId = "defaults" | "content-types" | "roles" | "data-migration";
+type TabId = "defaults" | "content-types" | "teleprompter" | "roles" | "data-migration";
 
 function SettingsContent() {
   const { data: session, status } = useSession();
@@ -39,7 +41,12 @@ function SettingsContent() {
       setActiveTab("defaults");
     } else {
       const tabFromUrl = searchParams?.get("tab") as TabId;
-      if (tabFromUrl && ["defaults", "content-types", "roles", "data-migration"].includes(tabFromUrl)) {
+      if (
+        tabFromUrl &&
+        ["defaults", "content-types", "teleprompter", "roles", "data-migration"].includes(
+          tabFromUrl
+        )
+      ) {
         setActiveTab(tabFromUrl);
       }
     }
@@ -80,6 +87,7 @@ function SettingsContent() {
     ? [
         { id: "defaults", label: "Defaults & Theme", icon: Sliders },
         { id: "content-types", label: "Brands & Content Series", icon: Layers },
+        { id: "teleprompter", label: "Teleprompter", icon: MonitorPlay },
         { id: "roles", label: "Team & Roles", icon: Users },
         { id: "data-migration", label: "Data Migration", icon: Database },
       ]
@@ -148,6 +156,7 @@ function SettingsContent() {
         {/* Tab Content Panels */}
         {currentTab === "defaults" && <DefaultsTab isCreator={isCreator} />}
         {isCreator && currentTab === "content-types" && <ContentTypesTab />}
+        {isCreator && currentTab === "teleprompter" && <TeleprompterTab />}
         {isCreator && currentTab === "roles" && <RolesTab />}
         {isCreator && currentTab === "data-migration" && <DataMigrationTab />}
       </main>

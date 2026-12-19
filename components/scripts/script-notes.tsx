@@ -34,6 +34,7 @@ import {
   ShieldCheck,
   Trash2,
   ArrowDownToLine,
+  Tags,
 } from "lucide-react";
 import {
   NotesDocument,
@@ -49,7 +50,16 @@ import {
   htmlToPlainText,
   sanitizeNotesHtml,
   plainTextToHtml,
+  applyDynamicTagsToHtml,
+  stripTagDecorationsFromHtml,
 } from "@/lib/notes-utils";
+import {
+  DEFAULT_TELEPROMPTER_CONFIG,
+  TeleprompterConfig,
+  TeleprompterTagDefinition,
+  buildTeleprompterTagCss,
+  resolveTagStyleForSurface,
+} from "@/lib/teleprompter-config";
 import {
   NotesInkLayer,
   NotesInkLayerHandle,
@@ -61,6 +71,7 @@ interface ScriptNotesProps {
   notes: string;
   canEdit: boolean;
   onUpdateNotes: (text: string) => void;
+  teleprompterConfig?: TeleprompterConfig;
   isMainScript?: boolean;
   onToggleMainScript?: () => void;
   isMinimized?: boolean;
@@ -70,10 +81,77 @@ interface ScriptNotesProps {
 
 type BlockFormat = "p" | "h1" | "h2" | "h3" | "blockquote";
 
+function getCaretCharacterOffsets(root: HTMLElement): { start: number; end: number } | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+
+  const preStart = document.createRange();
+  preStart.selectNodeContents(root);
+  preStart.setEnd(range.startContainer, range.startOffset);
+  const start = preStart.toString().length;
+
+  const preEnd = document.createRange();
+  preEnd.selectNodeContents(root);
+  preEnd.setEnd(range.endContainer, range.endOffset);
+  const end = preEnd.toString().length;
+
+  return { start, end };
+}
+
+function restoreCaretCharacterOffsets(root: HTMLElement, start: number, end: number) {
+  const sel = window.getSelection();
+  if (!sel) return;
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode() as Text | null;
+  let charIndex = 0;
+
+  let startNode: Node = root;
+  let startOffset = 0;
+  let endNode: Node = root;
+  let endOffset = 0;
+  let foundStart = false;
+  let foundEnd = false;
+
+  while (node) {
+    const len = node.nodeValue?.length || 0;
+    const nextIndex = charIndex + len;
+
+    if (!foundStart && start >= charIndex && start <= nextIndex) {
+      startNode = node;
+      startOffset = start - charIndex;
+      foundStart = true;
+    }
+    if (!foundEnd && end >= charIndex && end <= nextIndex) {
+      endNode = node;
+      endOffset = end - charIndex;
+      foundEnd = true;
+      break;
+    }
+
+    charIndex = nextIndex;
+    node = walker.nextNode() as Text | null;
+  }
+
+  if (!foundStart) return;
+  try {
+    const range = document.createRange();
+    range.setStart(startNode, startOffset);
+    range.setEnd(foundEnd ? endNode : startNode, foundEnd ? endOffset : startOffset);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } catch {
+    // Ignore edge selection restoration errors
+  }
+}
+
 export function ScriptNotes({
   notes,
   canEdit,
   onUpdateNotes,
+  teleprompterConfig = DEFAULT_TELEPROMPTER_CONFIG,
   isMainScript = false,
   onToggleMainScript,
   isMinimized = false,
@@ -97,6 +175,43 @@ export function ScriptNotes({
   const lastEmittedSerializedRef = useRef<string>(notes);
   const lastSyncedPageIdRef = useRef<string>(activePage.id);
   const savedRangeRef = useRef<Range | null>(null);
+  const decorateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isComposingRef = useRef<boolean>(false);
+
+  const editorSurface: "dark" | "light" = isDarkTheme ? "dark" : "light";
+  const enabledTags = useMemo(
+    () => (teleprompterConfig?.tags || []).filter((t) => t.enabled),
+    [teleprompterConfig]
+  );
+  const editorTagCss = useMemo(
+    () => buildTeleprompterTagCss(teleprompterConfig, editorSurface, ".cp-notes-editor"),
+    [teleprompterConfig, editorSurface]
+  );
+
+  const decorateEditorDom = useCallback(() => {
+    const el = editorRef.current;
+    if (!el || isComposingRef.current) return;
+    const decorated = applyDynamicTagsToHtml(
+      el.innerHTML,
+      teleprompterConfig,
+      "editor",
+      editorSurface
+    ).html;
+    if (decorated !== el.innerHTML) {
+      const wasFocused = document.activeElement === el;
+      const offsets = wasFocused ? getCaretCharacterOffsets(el) : null;
+      el.innerHTML = decorated;
+      if (wasFocused && offsets) {
+        restoreCaretCharacterOffsets(el, offsets.start, offsets.end);
+      }
+    }
+  }, [teleprompterConfig, editorSurface]);
+
+  useEffect(() => {
+    return () => {
+      if (decorateTimerRef.current) clearTimeout(decorateTimerRef.current);
+    };
+  }, []);
 
   // Page renaming state
   const [renamingPageId, setRenamingPageId] = useState<string | null>(null);
@@ -142,14 +257,27 @@ export function ScriptNotes({
     const externalUpdate = notes !== lastEmittedSerializedRef.current;
 
     if (isInitialMount || pageChanged || externalUpdate) {
-      if (el.innerHTML !== activePage.contentHtml) {
-        el.innerHTML = activePage.contentHtml || "";
+      const decoratedHtml = applyDynamicTagsToHtml(
+        activePage.contentHtml || "",
+        teleprompterConfig,
+        "editor",
+        editorSurface
+      ).html;
+      if (el.innerHTML !== decoratedHtml) {
+        el.innerHTML = decoratedHtml;
       }
       hasInitializedEditorRef.current = true;
       lastSyncedPageIdRef.current = activePage.id;
       lastEmittedSerializedRef.current = notes;
     }
-  }, [isMinimized, activePage.id, activePage.contentHtml, notes]);
+  }, [isMinimized, activePage.id, activePage.contentHtml, notes, teleprompterConfig, editorSurface]);
+
+  // Re-apply live tag decorations when Teleprompter Configuration changes
+  useEffect(() => {
+    if (!isMinimized && hasInitializedEditorRef.current) {
+      decorateEditorDom();
+    }
+  }, [isMinimized, decorateEditorDom]);
 
   // Keep fontSize indicator synced when switching pages
   useEffect(() => {
@@ -250,12 +378,12 @@ export function ScriptNotes({
   const handleEditorInput = useCallback(() => {
     const el = editorRef.current;
     if (!el || !canEdit) return;
-    const html = el.innerHTML;
-    const plain = htmlToPlainText(html);
+    const cleanHtml = stripTagDecorationsFromHtml(el.innerHTML);
+    const plain = htmlToPlainText(cleanHtml);
 
     const nextPages = doc.pages.map((p) =>
       p.id === activePage.id
-        ? { ...p, contentHtml: html, plainText: plain }
+        ? { ...p, contentHtml: cleanHtml, plainText: plain }
         : p
     );
 
@@ -263,7 +391,51 @@ export function ScriptNotes({
       ...doc,
       pages: nextPages,
     });
-  }, [canEdit, doc, activePage.id, emitDocument]);
+
+    if (decorateTimerRef.current) clearTimeout(decorateTimerRef.current);
+    decorateTimerRef.current = setTimeout(() => {
+      decorateEditorDom();
+    }, 380);
+  }, [canEdit, doc, activePage.id, emitDocument, decorateEditorDom]);
+
+  const handleEditorBlur = useCallback(() => {
+    if (decorateTimerRef.current) {
+      clearTimeout(decorateTimerRef.current);
+      decorateTimerRef.current = null;
+    }
+    handleEditorInput();
+    decorateEditorDom();
+  }, [handleEditorInput, decorateEditorDom]);
+
+  const handleWrapWithTag = useCallback(
+    (tag: TeleprompterTagDefinition) => {
+      const el = editorRef.current;
+      if (!el || !canEdit) return;
+      restoreSelection();
+      const sel = window.getSelection();
+      const selectedText = sel && sel.rangeCount > 0 ? sel.toString() : "";
+      const beforeOffsets = getCaretCharacterOffsets(el);
+
+      const wrapped = `${tag.startTag}${selectedText}${tag.endTag}`;
+      document.execCommand("insertText", false, wrapped);
+
+      if (decorateTimerRef.current) {
+        clearTimeout(decorateTimerRef.current);
+        decorateTimerRef.current = null;
+      }
+
+      handleEditorInput();
+      decorateEditorDom();
+
+      // If no text was selected, place caret right between startTag and endTag so user can type immediately
+      if (!selectedText && beforeOffsets) {
+        const insidePos = beforeOffsets.start + tag.startTag.length;
+        restoreCaretCharacterOffsets(el, insidePos, insidePos);
+      }
+      refreshToolbarState();
+    },
+    [canEdit, restoreSelection, handleEditorInput, decorateEditorDom, refreshToolbarState]
+  );
 
   const execCommand = (command: string, value?: string) => {
     if (!canEdit) return;
@@ -983,6 +1155,48 @@ export function ScriptNotes({
           >
             <RemoveFormatting className="w-3.5 h-3.5" />
           </ToolbarBtn>
+
+          {/* 1-Click Teleprompter Tag Wrappers */}
+          {enabledTags.length > 0 && (
+            <>
+              <div className="w-px h-5 bg-border/70 mx-0.5 shrink-0" />
+              <div className="flex items-center gap-1 shrink-0">
+                <span
+                  className="hidden sm:inline-flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider text-muted-foreground mr-0.5"
+                  title="Select text and click a tag to wrap it (configured in Settings → Teleprompter)"
+                >
+                  <Tags className="w-3 h-3 text-primary" />
+                  <span>Tags:</span>
+                </span>
+                {enabledTags.map((tag) => {
+                  const st = resolveTagStyleForSurface(tag, editorSurface);
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleWrapWithTag(tag);
+                      }}
+                      title={`Wrap selection with ${tag.startTag}...${tag.endTag}`}
+                      className="min-h-[32px] md:min-h-0 px-2 py-0.5 rounded-lg text-[10px] font-mono font-semibold border transition-all cursor-pointer shrink-0 whitespace-nowrap hover:brightness-110 flex items-center gap-1"
+                      style={{
+                        borderColor: st.badgeBgColor,
+                        backgroundColor: `${st.badgeBgColor}22`,
+                        color: isDarkTheme ? "#f8fafc" : "#0f172a",
+                      }}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: st.badgeBgColor }}
+                      />
+                      <span>{tag.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1234,18 +1448,26 @@ export function ScriptNotes({
             </div>
           )}
 
+          {editorTagCss && <style>{editorTagCss}</style>}
           <div
             ref={editorRef}
             contentEditable={canEdit && noteMode === "type"}
             suppressContentEditableWarning
             onInput={handleEditorInput}
-            onBlur={handleEditorInput}
+            onBlur={handleEditorBlur}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+              handleEditorInput();
+            }}
             onKeyDown={handleEditorKeyDown}
             onKeyUp={refreshToolbarState}
             onMouseUp={refreshToolbarState}
             onPaste={handlePaste}
             style={{ fontSize: `${baseFontSize}px` }}
-            className={`relative z-0 w-full min-h-full leading-relaxed font-sans focus:outline-none ${
+            className={`cp-notes-editor relative z-0 w-full min-h-full leading-relaxed font-sans focus:outline-none ${
               effectivePageWidth === "a4" ? "p-3 sm:p-8" : "p-2.5 sm:p-4"
             } ${
               noteMode === "scribe" ? "select-none" : ""

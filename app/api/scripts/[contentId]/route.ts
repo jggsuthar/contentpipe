@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import { isCreatorEmail } from "@/lib/constants/users";
 import { getRoleConfigForContentType } from "@/lib/permissions";
+import { getTeleprompterConfig } from "@/lib/teleprompter-config-db";
 
 export const dynamic = "force-dynamic";
 
@@ -215,8 +216,11 @@ export async function GET(
       });
     }
 
-    // 4. Fetch feedback categories
-    const creatorSettings = await prisma.creatorSettings.findFirst();
+    // 4. Fetch feedback categories & teleprompter configuration in parallel
+    const [creatorSettings, teleprompterConfig] = await Promise.all([
+      prisma.creatorSettings.findFirst(),
+      getTeleprompterConfig(),
+    ]);
     let feedbackCategories = [
       "Pacing / Dead Air",
       "Audio / SFX",
@@ -320,6 +324,7 @@ export async function GET(
         updated_at: script.updated_at,
       },
       feedbackCategories,
+      teleprompterConfig,
       userPermissions: {
         canEdit,
         canSubmit,

@@ -1,3 +1,10 @@
+import {
+  DEFAULT_TELEPROMPTER_CONFIG,
+  TeleprompterConfig,
+  TeleprompterTagDefinition,
+  resolveTagStyleForSurface,
+} from "@/lib/teleprompter-config";
+
 export type NoteInkTool = "pen" | "highlighter";
 export type NotesPageWidth = "full" | "a4";
 
@@ -586,29 +593,188 @@ export function highlightDialogueBracesInHtml(rawHtml: string): {
   }
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
- * Wraps tablet drawing instructions enclosed in `[TAB-ANNOTATION]...[/TAB-ANNOTATION]`
- * (also tolerating the common `[/TAB-ANNITATION]` / `[TAB-ANNITATION]` spelling)
- * with `.cp-tab-annotation` and a compact `.cp-tab-annotation-tag` badge so creators
- * can instantly distinguish tablet-drawing cues from spoken `{dialogue}` and plain meta notes.
+ * Strips transient dynamic tag decoration spans (`data-cp-tag`, `data-cp-tag-delimiter`,
+ * `data-cp-tag-badge`) back to pure HTML + raw tag text so saved scripts stay clean
+ * and automatically adopt future Settings style updates.
  */
-export function highlightTabAnnotationsInHtml(rawHtml: string): {
-  html: string;
-  hasAnnotations: boolean;
-} {
+export function stripTagDecorationsFromHtml(rawHtml: string): string {
   if (
     !rawHtml ||
-    !/\[TAB-ANN[OI]TATION\]/i.test(rawHtml) ||
+    !rawHtml.includes("data-cp-tag") ||
     typeof DOMParser === "undefined"
   ) {
-    return { html: rawHtml, hasAnnotations: false };
+    return rawHtml;
   }
 
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(`<div>${rawHtml}</div>`, "text/html");
     const root = doc.body.firstElementChild;
-    if (!root) return { html: rawHtml, hasAnnotations: false };
+    if (!root) return rawHtml;
+
+    root.querySelectorAll("[data-cp-tag-badge]").forEach((el) => el.remove());
+
+    const wrappers = Array.from(
+      root.querySelectorAll("[data-cp-tag], [data-cp-tag-delimiter]")
+    );
+    // Unwrap innermost-first (reverse DOM order)
+    for (let i = wrappers.length - 1; i >= 0; i--) {
+      const el = wrappers[i];
+      const parent = el.parentNode;
+      if (!parent) continue;
+      while (el.firstChild) {
+        parent.insertBefore(el.firstChild, el);
+      }
+      parent.removeChild(el);
+    }
+
+    root.normalize();
+    return root.innerHTML;
+  } catch {
+    return rawHtml;
+  }
+}
+
+interface DynamicTagMatch {
+  tag: TeleprompterTagDefinition;
+  openStart: number;
+  openEnd: number;
+  bodyStart: number;
+  bodyEnd: number;
+  closeStart: number;
+  closeEnd: number;
+}
+
+function findTagMatchesInText(
+  fullText: string,
+  tags: TeleprompterTagDefinition[]
+): DynamicTagMatch[] {
+  const claimed: { start: number; end: number }[] = [];
+  const matches: DynamicTagMatch[] = [];
+
+  const overlapsClaimed = (start: number, end: number) =>
+    claimed.some((c) => start < c.end && end > c.start);
+
+  for (const tag of tags) {
+    if (!tag.enabled || !tag.startTag || !tag.endTag) continue;
+
+    const pairs = [
+      { startTag: tag.startTag, endTag: tag.endTag },
+      ...(tag.aliases || []),
+    ];
+
+    for (const pair of pairs) {
+      const sTag = pair.startTag;
+      const eTag = pair.endTag;
+      if (!sTag || !eTag) continue;
+
+      // Balanced single-character distinct delimiters (e.g. "{" and "}")
+      if (sTag.length === 1 && eTag.length === 1 && sTag !== eTag) {
+        const searchStr = tag.caseSensitive ? fullText : fullText.toLowerCase();
+        const sCh = tag.caseSensitive ? sTag : sTag.toLowerCase();
+        const eCh = tag.caseSensitive ? eTag : eTag.toLowerCase();
+
+        let depth = 0;
+        let openPos = -1;
+        for (let i = 0; i < searchStr.length; i++) {
+          const ch = searchStr[i];
+          if (ch === sCh) {
+            if (depth === 0) openPos = i;
+            depth++;
+          } else if (ch === eCh && depth > 0) {
+            depth--;
+            if (depth === 0 && openPos >= 0) {
+              const closeEnd = i + 1;
+              if (!overlapsClaimed(openPos, closeEnd)) {
+                claimed.push({ start: openPos, end: closeEnd });
+                matches.push({
+                  tag,
+                  openStart: openPos,
+                  openEnd: openPos + 1,
+                  bodyStart: openPos + 1,
+                  bodyEnd: i,
+                  closeStart: i,
+                  closeEnd,
+                });
+              }
+              openPos = -1;
+            }
+          }
+        }
+        continue;
+      }
+
+      // General delimiter pair (multi-char tags like [TAB-ANNOTATION]...[/TAB-ANNOTATION] or identical chars like **...**)
+      const flags = tag.caseSensitive ? "g" : "gi";
+      const regex = new RegExp(
+        `(${escapeRegExp(sTag)})([\\s\\S]*?)(${escapeRegExp(eTag)})`,
+        flags
+      );
+
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(fullText)) !== null) {
+        const openStart = m.index;
+        const openEnd = openStart + m[1].length;
+        const bodyStart = openEnd;
+        const bodyEnd = bodyStart + m[2].length;
+        const closeStart = bodyEnd;
+        const closeEnd = closeStart + m[3].length;
+
+        if (!overlapsClaimed(openStart, closeEnd)) {
+          claimed.push({ start: openStart, end: closeEnd });
+          matches.push({
+            tag,
+            openStart,
+            openEnd,
+            bodyStart,
+            bodyEnd,
+            closeStart,
+            closeEnd,
+          });
+        }
+      }
+    }
+  }
+
+  return matches;
+}
+
+/**
+ * Applies all enabled tags from `TeleprompterConfig` across DOM text nodes.
+ * - `mode: "teleprompter"`: strips raw start/end tags, inserts a compact Tag Name badge (if enabled),
+ *   and wraps inner content in `<span data-cp-tag="<id>">`.
+ * - `mode: "editor"`: keeps raw start/end tags visible inside `<span data-cp-tag-delimiter="<id>">`
+ *   and wraps inner content in `<span data-cp-tag="<id>">` (preserving exact character offsets).
+ */
+export function applyDynamicTagsToHtml(
+  rawHtml: string,
+  config: TeleprompterConfig = DEFAULT_TELEPROMPTER_CONFIG,
+  mode: "teleprompter" | "editor" = "teleprompter",
+  surface: "dark" | "light" = "dark"
+): {
+  html: string;
+  matchedTagIds: string[];
+} {
+  if (!rawHtml || typeof DOMParser === "undefined") {
+    return { html: rawHtml, matchedTagIds: [] };
+  }
+
+  const enabledTags = (config?.tags || []).filter((t) => t.enabled);
+  if (enabledTags.length === 0) {
+    return { html: stripTagDecorationsFromHtml(rawHtml), matchedTagIds: [] };
+  }
+
+  try {
+    const cleanInput = stripTagDecorationsFromHtml(rawHtml);
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${cleanInput}</div>`, "text/html");
+    const root = doc.body.firstElementChild;
+    if (!root) return { html: cleanInput, matchedTagIds: [] };
 
     const textNodes: Text[] = [];
     const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -621,7 +787,7 @@ export function highlightTabAnnotationsInHtml(rawHtml: string): {
     }
 
     if (textNodes.length === 0) {
-      return { html: rawHtml, hasAnnotations: false };
+      return { html: cleanInput, matchedTagIds: [] };
     }
 
     const nodeStarts: number[] = [];
@@ -631,60 +797,50 @@ export function highlightTabAnnotationsInHtml(rawHtml: string): {
       fullText += node.nodeValue || "";
     }
 
-    const regex = /(\[TAB-ANN[OI]TATION\])([\s\S]*?)(\[\/TAB-ANN[OI]TATION\])/gi;
-    const matches: {
-      openStart: number;
-      openEnd: number;
-      bodyStart: number;
-      bodyEnd: number;
-      closeStart: number;
-      closeEnd: number;
-    }[] = [];
-
-    let m: RegExpExecArray | null;
-    while ((m = regex.exec(fullText)) !== null) {
-      const openStart = m.index;
-      const openEnd = openStart + m[1].length;
-      const bodyStart = openEnd;
-      const bodyEnd = bodyStart + m[2].length;
-      const closeStart = bodyEnd;
-      const closeEnd = closeStart + m[3].length;
-      matches.push({ openStart, openEnd, bodyStart, bodyEnd, closeStart, closeEnd });
-    }
-
+    const matches = findTagMatchesInText(fullText, enabledTags);
     if (matches.length === 0) {
-      return { html: rawHtml, hasAnnotations: false };
+      return { html: cleanInput, matchedTagIds: [] };
     }
 
+    const matchedIdSet = new Set<string>();
+    for (const m of matches) {
+      matchedIdSet.add(m.tag.id);
+    }
+
+    // Roles: 0 = plain, 1 = body, 2 = openStartChar (teleprompter badge anchor), 3 = open/close delimiter
     for (let ni = 0; ni < textNodes.length; ni++) {
       const node = textNodes[ni];
       const val = node.nodeValue || "";
       const nodeStart = nodeStarts[ni];
       const nodeEnd = nodeStart + val.length;
 
-      // 0 = outside, 1 = annotation body, 2 = first char of open tag (render badge), 3 = rest of open/close tags (strip)
-      const flags = new Uint8Array(val.length);
+      const roles = new Uint8Array(val.length);
+      const matchIndexByChar = new Int32Array(val.length);
+      matchIndexByChar.fill(-1);
       let hasAny = false;
 
-      for (const r of matches) {
+      for (let mi = 0; mi < matches.length; mi++) {
+        const r = matches[mi];
         if (nodeEnd <= r.openStart || nodeStart >= r.closeEnd) continue;
 
-        const markRange = (gStart: number, gEnd: number, flag: number) => {
+        const mark = (gStart: number, gEnd: number, role: number) => {
           const from = Math.max(0, gStart - nodeStart);
           const to = Math.min(val.length, gEnd - nodeStart);
           for (let i = from; i < to; i++) {
-            flags[i] = flag;
+            roles[i] = role;
+            matchIndexByChar[i] = mi;
             hasAny = true;
           }
         };
 
-        markRange(r.openStart, r.openEnd, 3);
-        if (r.openStart >= nodeStart && r.openStart < nodeEnd) {
-          flags[r.openStart - nodeStart] = 2;
+        mark(r.openStart, r.openEnd, 3);
+        if (mode === "teleprompter" && r.openStart >= nodeStart && r.openStart < nodeEnd) {
+          roles[r.openStart - nodeStart] = 2;
+          matchIndexByChar[r.openStart - nodeStart] = mi;
           hasAny = true;
         }
-        markRange(r.bodyStart, r.bodyEnd, 1);
-        markRange(r.closeStart, r.closeEnd, 3);
+        mark(r.bodyStart, r.bodyEnd, 1);
+        mark(r.closeStart, r.closeEnd, 3);
       }
 
       if (!hasAny) continue;
@@ -692,49 +848,67 @@ export function highlightTabAnnotationsInHtml(rawHtml: string): {
       const frag = doc.createDocumentFragment();
       let cursor = 0;
       while (cursor < val.length) {
-        const flag = flags[cursor];
+        const role = roles[cursor];
+        const mi = matchIndexByChar[cursor];
         let end = cursor + 1;
-        while (end < val.length && flags[end] === flag) end++;
+        while (end < val.length && roles[end] === role && matchIndexByChar[end] === mi) {
+          end++;
+        }
         const slice = val.slice(cursor, end);
 
-        if (flag === 0) {
+        if (role === 0 || mi < 0) {
           frag.appendChild(doc.createTextNode(slice));
-        } else if (flag === 2) {
-          const badge = doc.createElement("span");
-          badge.className = "cp-tab-annotation-tag";
-          badge.textContent = "✎ TAB";
-          frag.appendChild(badge);
-        } else if (flag === 1) {
-          const span = doc.createElement("span");
-          span.className = "cp-tab-annotation";
-          span.textContent = slice;
-          frag.appendChild(span);
+        } else {
+          const tag = matches[mi].tag;
+          const safeId = tag.id.replace(/[^a-zA-Z0-9_-]/g, "");
+          if (role === 1) {
+            const span = doc.createElement("span");
+            span.setAttribute("data-cp-tag", safeId);
+            span.textContent = slice;
+            frag.appendChild(span);
+          } else if (role === 2 && mode === "teleprompter") {
+            const resolvedStyle = resolveTagStyleForSurface(tag, surface);
+            if (resolvedStyle.showBadge) {
+              const badge = doc.createElement("span");
+              badge.setAttribute("data-cp-tag-badge", safeId);
+              badge.textContent = tag.name;
+              frag.appendChild(badge);
+            }
+          } else if (role === 3 && mode === "editor") {
+            const delim = doc.createElement("span");
+            delim.setAttribute("data-cp-tag-delimiter", safeId);
+            delim.textContent = slice;
+            frag.appendChild(delim);
+          }
+          // In teleprompter mode, role === 3 (raw start/end tags) is intentionally omitted
         }
-        // flag === 3: stripped raw tag characters
+
         cursor = end;
       }
 
       node.parentNode?.replaceChild(frag, node);
     }
 
-    return { html: root.innerHTML, hasAnnotations: true };
+    return { html: root.innerHTML, matchedTagIds: Array.from(matchedIdSet) };
   } catch {
-    return { html: rawHtml, hasAnnotations: false };
+    return { html: rawHtml, matchedTagIds: [] };
   }
 }
 
 /**
- * Extracts structured page paragraphs & sanitized rich HTML for the Teleprompter view.
+ * Extracts structured page paragraphs & sanitized rich HTML for the Teleprompter view
+ * using the user's dynamic TeleprompterConfig Tag Register.
  */
 export function extractNotesPagesForTeleprompter(
-  raw: string | null | undefined
+  raw: string | null | undefined,
+  config: TeleprompterConfig = DEFAULT_TELEPROMPTER_CONFIG,
+  surface: "dark" | "light" = "dark"
 ): {
   pageId: string;
   pageTitle: string;
   paragraphs: string[];
   contentHtml: string;
-  hasDialogueHighlights: boolean;
-  hasTabAnnotations: boolean;
+  matchedTagIds: string[];
 }[] {
   const doc = parseNotesDocument(raw);
   return doc.pages
@@ -747,17 +921,15 @@ export function extractNotesPagesForTeleprompter(
             .filter(Boolean)
         : [];
       const sanitized = page.contentHtml
-        ? sanitizeNotesHtml(page.contentHtml)
+        ? sanitizeNotesHtml(stripTagDecorationsFromHtml(page.contentHtml))
         : plainTextToHtml(text);
-      const dialogueHighlighted = highlightDialogueBracesInHtml(sanitized);
-      const tabAnnotated = highlightTabAnnotationsInHtml(dialogueHighlighted.html);
+      const tagged = applyDynamicTagsToHtml(sanitized, config, "teleprompter", surface);
       return {
         pageId: page.id,
         pageTitle: page.title,
         paragraphs,
-        contentHtml: tabAnnotated.html,
-        hasDialogueHighlights: dialogueHighlighted.hasHighlights,
-        hasTabAnnotations: tabAnnotated.hasAnnotations,
+        contentHtml: tagged.html,
+        matchedTagIds: tagged.matchedTagIds,
       };
     })
     .filter((p) => p.paragraphs.length > 0);
