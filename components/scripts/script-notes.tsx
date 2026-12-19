@@ -1239,6 +1239,7 @@ export function ScriptNotes({
             contentEditable={canEdit && noteMode === "type"}
             suppressContentEditableWarning
             onInput={handleEditorInput}
+            onBlur={handleEditorInput}
             onKeyDown={handleEditorKeyDown}
             onKeyUp={refreshToolbarState}
             onMouseUp={refreshToolbarState}

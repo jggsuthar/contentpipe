@@ -8,6 +8,18 @@ import { ensureContentDriveFolders, deleteContentDriveFolder } from "@/lib/googl
 import { generateFuturePublishDates, CadenceConfig } from "@/lib/cadence";
 import { DriveFolders } from "@/types/database";
 
+function extractPlaceholderDateKey(id: string, fallbackDateStr?: string | null): string | null {
+  const match = id.match(/(\d{4}-\d{2}-\d{2})$/);
+  if (match) return match[1];
+  if (fallbackDateStr) {
+    const parsed = new Date(fallbackDateStr);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString().split("T")[0];
+    }
+  }
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions);
   if (!session || !session.user?.role) {
@@ -144,8 +156,8 @@ export async function POST(req: NextRequest) {
       try {
         const skipped: string[] = JSON.parse(contentType.skipped_publish_dates || "[]");
         const dateKey = finalPublishDate.toISOString().split("T")[0];
-        if (skipped.includes(dateKey)) {
-          const updatedSkipped = skipped.filter((d) => d !== dateKey);
+        if (skipped.some((d) => d === dateKey || d.endsWith(`_${dateKey}`))) {
+          const updatedSkipped = skipped.filter((d) => d !== dateKey && !d.endsWith(`_${dateKey}`));
           await prisma.contentType.update({
             where: { id: contentType.id },
             data: { skipped_publish_dates: JSON.stringify(updatedSkipped) },
@@ -317,13 +329,14 @@ export async function DELETE(req: NextRequest) {
         });
       }
     } else {
-      // It's a virtual placeholder: id is `placeholder_YYYY-MM-DD`
-      deletedItemDate = id.replace("placeholder_", "");
+      // It's a virtual placeholder: id is `placeholder_<seriesId>_YYYY-MM-DD` (or legacy `placeholder_YYYY-MM-DD`)
+      deletedItemDate = extractPlaceholderDateKey(id, publishDateStr);
     }
 
     // 2. If a cadence date was deleted, add it to `skipped_publish_dates`
     // so the cadence timetable generator does not immediately re-generate an empty slot on this date
-    const dateToSkip = deletedItemDate || (publishDateStr ? publishDateStr.split("T")[0] : null);
+    const dateToSkip =
+      deletedItemDate || (publishDateStr ? new Date(publishDateStr).toISOString().split("T")[0] : null);
     if (dateToSkip) {
       try {
         let currentSkipped: string[] = [];
@@ -504,8 +517,8 @@ export async function PATCH(req: NextRequest) {
         item: updated,
       });
     } else {
-      // It is a virtual placeholder: id is `placeholder_YYYY-MM-DD`
-      const oldDateKey = id.replace("placeholder_", "");
+      // It is a virtual placeholder: id is `placeholder_<seriesId>_YYYY-MM-DD` (or legacy `placeholder_YYYY-MM-DD`)
+      const oldDateKey = extractPlaceholderDateKey(id, body.current_publish_date);
       let currentSkipped: string[] = [];
       try {
         currentSkipped = JSON.parse(contentType.skipped_publish_dates || "[]");
@@ -513,12 +526,12 @@ export async function PATCH(req: NextRequest) {
         currentSkipped = [];
       }
 
-      if (!currentSkipped.includes(oldDateKey)) {
+      if (oldDateKey && !currentSkipped.includes(oldDateKey)) {
         currentSkipped.push(oldDateKey);
       }
 
       const newDateKey = newTargetDate.toISOString().split("T")[0];
-      currentSkipped = currentSkipped.filter((d) => d !== newDateKey);
+      currentSkipped = currentSkipped.filter((d) => d !== newDateKey && !d.endsWith(`_${newDateKey}`));
 
       await prisma.contentType.update({
         where: { id: contentType.id },

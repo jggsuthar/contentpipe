@@ -5,6 +5,8 @@ import prisma from "@/lib/prisma";
 import { isCreatorEmail } from "@/lib/constants/users";
 import { getRoleConfigForContentType } from "@/lib/permissions";
 
+export const dynamic = "force-dynamic";
+
 // Default designed columns (system columns Sr. No. and Action are always fixed and hardcoded)
 const DEFAULT_SCRIPT_COLUMNS = [
   { id: "col_dialogue", name: "Dialogue / Spoken Words", type: "text", width: "360px" },
@@ -326,6 +328,8 @@ export async function GET(
         isAssignedWriter,
         userEmail,
       },
+    }, {
+      headers: { "Cache-Control": "no-store, max-age=0" },
     });
   } catch (error) {
     console.error("Error fetching script studio:", error);

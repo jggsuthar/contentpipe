@@ -78,9 +78,49 @@ export default function ScriptStudioPage({
   const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false);
   const [activeCommentRow, setActiveCommentRow] = useState<number | null>(null);
 
-  // Auto-save timer ref
+  // Auto-save timer & live state refs (prevents stale closures across rapid table/notes edits)
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isFirstLoad = useRef(true);
+  const latestColumnsRef = useRef<ScriptColumnSchema[]>(columns);
+  const latestRowsRef = useRef<ScriptRowData[]>(rows);
+  const latestNotesRef = useRef<string>(customNotes);
+
+  latestColumnsRef.current = columns;
+  latestRowsRef.current = rows;
+  latestNotesRef.current = customNotes;
+
+  const persistScriptPayload = useCallback(
+    async (payload?: {
+      cols?: ScriptColumnSchema[];
+      r?: ScriptRowData[];
+      notes?: string;
+    }) => {
+      if (!userPermissions.canEdit) return;
+      setSaveStatus("saving");
+      try {
+        const res = await fetch(`/api/scripts/${contentId}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            columns_schema: payload?.cols ?? latestColumnsRef.current,
+            rows_data: payload?.r ?? latestRowsRef.current,
+            custom_notes:
+              payload?.notes !== undefined ? payload.notes : latestNotesRef.current,
+          }),
+        });
+
+        if (res.ok) {
+          setSaveStatus("saved");
+        } else {
+          setSaveStatus("unsaved");
+        }
+      } catch (err) {
+        console.error("Script save failed:", err);
+        setSaveStatus("unsaved");
+      }
+    },
+    [contentId, userPermissions.canEdit]
+  );
 
   // 2. Debounced Auto-save Engine
   const triggerAutoSave = useCallback(
@@ -91,46 +131,42 @@ export default function ScriptStudioPage({
     }) => {
       if (isFirstLoad.current || !userPermissions.canEdit) return;
 
+      if (payload.cols !== undefined) latestColumnsRef.current = payload.cols;
+      if (payload.r !== undefined) latestRowsRef.current = payload.r;
+      if (payload.notes !== undefined) latestNotesRef.current = payload.notes;
+
       setSaveStatus("unsaved");
 
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current);
       }
 
-      saveTimeoutRef.current = setTimeout(async () => {
-        setSaveStatus("saving");
-        try {
-          const res = await fetch(`/api/scripts/${contentId}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              columns_schema: payload.cols || columns,
-              rows_data: payload.r || rows,
-              custom_notes: payload.notes !== undefined ? payload.notes : customNotes,
-            }),
-          });
-
-          if (res.ok) {
-            setSaveStatus("saved");
-          } else {
-            setSaveStatus("unsaved");
-          }
-        } catch (err) {
-          console.error("Auto-save failed:", err);
-          setSaveStatus("unsaved");
-        }
+      saveTimeoutRef.current = setTimeout(() => {
+        saveTimeoutRef.current = null;
+        void persistScriptPayload();
       }, 1200);
     },
-    [columns, rows, customNotes, contentId, userPermissions.canEdit]
+    [userPermissions.canEdit, persistScriptPayload]
   );
 
-  // 1. Fetch initial script studio data
-  const fetchScriptData = async () => {
+  const flushPendingSave = useCallback(async () => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+      await persistScriptPayload();
+    }
+  }, [persistScriptPayload]);
+
+  // 1. Fetch script studio data (always bypassing HTTP cache so Teleprompter shows latest updates)
+  const fetchScriptData = useCallback(async (options?: { silent?: boolean }) => {
     try {
-      setLoading(true);
-      setError(null);
-      const res = await fetch(`/api/scripts/${contentId}`);
+      if (!options?.silent) {
+        setLoading(true);
+        setError(null);
+      }
+      const res = await fetch(`/api/scripts/${contentId}`, { cache: "no-store" });
       if (!res.ok) {
+        if (options?.silent) return;
         const data = await res.json().catch(() => ({}));
         if (res.status === 403) {
           setError(data.error || "You do not have permission to access Script Studio.");
@@ -139,6 +175,11 @@ export default function ScriptStudioPage({
         }
         setError(data.error || "Failed to load script workspace");
         setLoading(false);
+        return;
+      }
+
+      // Avoid clobbering unsaved local edits during a background silent refresh
+      if (options?.silent && saveTimeoutRef.current) {
         return;
       }
 
@@ -152,6 +193,10 @@ export default function ScriptStudioPage({
       const loadedRows = data.script.rows_data || [];
       const loadedNotes = data.script.custom_notes || "";
 
+      latestColumnsRef.current = loadedCols;
+      latestRowsRef.current = loadedRows;
+      latestNotesRef.current = loadedNotes;
+
       setColumns(loadedCols);
       setRows(loadedRows);
       setCustomNotes(loadedNotes);
@@ -160,46 +205,52 @@ export default function ScriptStudioPage({
       setUserPermissions(data.userPermissions || {});
       setSaveStatus("saved");
 
-      // Load Notes Main Script & section minimize preferences from localStorage
-      try {
-        const storedMain = localStorage.getItem(`contentpipe_notes_main_${contentId}`);
-        if (storedMain === "true") {
-          setIsNotesMainScript(true);
-          setMobileWorkspaceMode("notes");
-        } else {
-          setMobileWorkspaceMode("table");
-        }
-        const storedTableMin = localStorage.getItem(`contentpipe_table_min_${contentId}`);
-        if (storedTableMin === "true") {
-          setIsTableMinimized(true);
-        }
-        const storedNotesMin = localStorage.getItem(`contentpipe_notes_min_${contentId}`);
-        if (storedNotesMin === "true") {
-          setIsNotesMinimized(true);
-        }
-        const storedLayout = localStorage.getItem(`contentpipe_script_layout_${contentId}`);
-        if (storedLayout === "horizontal" || storedLayout === "vertical") {
-          setLayoutOrientation(storedLayout);
-        }
-      } catch {}
+      if (!options?.silent) {
+        // Load Notes Main Script & section minimize preferences from localStorage
+        try {
+          const storedMain = localStorage.getItem(`contentpipe_notes_main_${contentId}`);
+          if (storedMain === "true") {
+            setIsNotesMainScript(true);
+            setMobileWorkspaceMode("notes");
+          } else {
+            setMobileWorkspaceMode("table");
+          }
+          const storedTableMin = localStorage.getItem(`contentpipe_table_min_${contentId}`);
+          if (storedTableMin === "true") {
+            setIsTableMinimized(true);
+          }
+          const storedNotesMin = localStorage.getItem(`contentpipe_notes_min_${contentId}`);
+          if (storedNotesMin === "true") {
+            setIsNotesMinimized(true);
+          }
+          const storedLayout = localStorage.getItem(`contentpipe_script_layout_${contentId}`);
+          if (storedLayout === "horizontal" || storedLayout === "vertical") {
+            setLayoutOrientation(storedLayout);
+          }
+        } catch {}
 
-      // Initialize session history with initial snapshot
-      historyRef.current = [
-        {
-          rows: JSON.parse(JSON.stringify(loadedRows)),
-          columns: JSON.parse(JSON.stringify(loadedCols)),
-          notes: loadedNotes,
-        },
-      ];
-      historyIndexRef.current = 0;
-      updateUndoRedoFlags();
+        // Initialize session history with initial snapshot
+        historyRef.current = [
+          {
+            rows: JSON.parse(JSON.stringify(loadedRows)),
+            columns: JSON.parse(JSON.stringify(loadedCols)),
+            notes: loadedNotes,
+          },
+        ];
+        historyIndexRef.current = 0;
+        updateUndoRedoFlags();
+      }
     } catch (err: any) {
-      setError(err?.message || "Failed to load script workspace");
+      if (!options?.silent) {
+        setError(err?.message || "Failed to load script workspace");
+      }
     } finally {
-      setLoading(false);
-      isFirstLoad.current = false;
+      if (!options?.silent) {
+        setLoading(false);
+        isFirstLoad.current = false;
+      }
     }
-  };
+  }, [contentId, updateUndoRedoFlags]);
 
   useEffect(() => {
     fetchScriptData();
@@ -344,26 +395,21 @@ export default function ScriptStudioPage({
   // Manual save trigger for "Save as Draft"
   const handleManualSave = async () => {
     if (!userPermissions.canEdit) return;
-    setSaveStatus("saving");
-    try {
-      const res = await fetch(`/api/scripts/${contentId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          columns_schema: columns,
-          rows_data: rows,
-          custom_notes: customNotes,
-        }),
-      });
-      if (res.ok) {
-        setSaveStatus("saved");
-      } else {
-        setSaveStatus("unsaved");
-      }
-    } catch (err) {
-      console.error("Manual save error:", err);
-      setSaveStatus("unsaved");
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
     }
+    await persistScriptPayload();
+  };
+
+  // Open Teleprompter: flush any pending local edits, or sync latest saved script from server
+  const handleOpenTeleprompter = () => {
+    if (saveTimeoutRef.current) {
+      void flushPendingSave();
+    } else {
+      void fetchScriptData({ silent: true });
+    }
+    setIsTeleprompter(true);
   };
 
   // Handlers for state updates
@@ -525,6 +571,7 @@ export default function ScriptStudioPage({
         isNotesMainScript={isNotesMainScript}
         videoTitle={contentItem?.title || "Video Script"}
         uniqueContentId={contentItem?.unique_content_id}
+        onRefreshScript={() => fetchScriptData({ silent: true })}
         onExit={() => setIsTeleprompter(false)}
       />
     );
@@ -561,7 +608,7 @@ export default function ScriptStudioPage({
             scriptStatus={scriptStatus}
             saveStatus={saveStatus}
             isTeleprompter={isTeleprompter}
-            onToggleTeleprompter={() => setIsTeleprompter(true)}
+            onToggleTeleprompter={handleOpenTeleprompter}
             onExportText={handleExportText}
             onManualSave={handleManualSave}
             isResponsibilityAssigned={isResponsibilityAssigned}

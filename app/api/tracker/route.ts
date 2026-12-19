@@ -234,24 +234,36 @@ export async function GET(req: NextRequest) {
     }
 
     // Active Pipeline View
-    const existingActiveItems = await prisma.contentItem.findMany({
-      where: {
-        content_type_id: activeContentType.id,
-        is_archived: false,
-        is_in_idea_bank: false,
-      },
-      include: {
-        task_instances: true,
-        script: { select: { id: true } },
-        submissions: { select: { id: true, version: true, status: true } },
-      },
-      orderBy: { publish_date: "asc" },
-    });
+    const [existingActiveItems, archivedPublishRows] = await Promise.all([
+      prisma.contentItem.findMany({
+        where: {
+          content_type_id: activeContentType.id,
+          is_archived: false,
+          is_in_idea_bank: false,
+        },
+        include: {
+          task_instances: true,
+          script: { select: { id: true } },
+          submissions: { select: { id: true, version: true, status: true } },
+        },
+        orderBy: { publish_date: "asc" },
+      }),
+      prisma.contentItem.findMany({
+        where: {
+          content_type_id: activeContentType.id,
+          is_archived: true,
+          is_in_idea_bank: false,
+          publish_date: { not: null },
+        },
+        select: { publish_date: true },
+      }),
+    ]);
 
     const matrixRows = buildActiveMatrixRows(
       activeContentType,
       existingActiveItems,
-      horizonMonths
+      horizonMonths,
+      archivedPublishRows
     );
 
     return NextResponse.json({

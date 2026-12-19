@@ -251,7 +251,8 @@ export function formatTrackerRowItem(
 export function buildActiveMatrixRows(
   series: any,
   existingActiveItems: any[],
-  horizonMonths: number
+  horizonMonths: number,
+  archivedItemsOrDates: any[] = []
 ) {
   const parsedUploadDays = parseUploadDays(series.upload_days);
   const workflowTaskDefs = toWorkflowTaskDefs(series.workflow_tasks || []);
@@ -271,9 +272,34 @@ export function buildActiveMatrixRows(
   } catch {
     skippedDates = [];
   }
-  const filteredFutureDates = futureDates.filter(
-    (d) => !skippedDates.includes(d.toISOString().split("T")[0])
-  );
+
+  const normalizedSkippedDates = new Set<string>();
+  for (const raw of skippedDates) {
+    if (typeof raw !== "string") continue;
+    const match = raw.match(/(\d{4}-\d{2}-\d{2})$/);
+    normalizedSkippedDates.add(match ? match[1] : raw);
+  }
+
+  const archivedDateKeys = new Set<string>();
+  for (const entry of archivedItemsOrDates) {
+    if (!entry) continue;
+    const rawDate =
+      typeof entry === "string" || entry instanceof Date ? entry : entry.publish_date;
+    if (!rawDate) continue;
+    const d = new Date(rawDate);
+    if (Number.isNaN(d.getTime())) continue;
+    archivedDateKeys.add(d.toISOString().split("T")[0]);
+    // Also guard legacy timestamps saved as IST midnight (18:30Z of previous UTC day)
+    if (d.getUTCHours() >= 18) {
+      const shifted = new Date(d.getTime() + 6 * 60 * 60 * 1000);
+      archivedDateKeys.add(shifted.toISOString().split("T")[0]);
+    }
+  }
+
+  const filteredFutureDates = futureDates.filter((d) => {
+    const dateKey = d.toISOString().split("T")[0];
+    return !normalizedSkippedDates.has(dateKey) && !archivedDateKeys.has(dateKey);
+  });
 
   const itemsByDateKey = new Map<string, any[]>();
   existingActiveItems.forEach((item) => {

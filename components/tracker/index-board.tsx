@@ -218,6 +218,8 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
   const selectedBrandId = routeBrand;
   const selectedTypeId = routeSeries;
+  const selectedBrandIdRef = useRef(selectedBrandId);
+  selectedBrandIdRef.current = selectedBrandId;
   const isUnifiedView =
     !selectedBrandId ||
     selectedBrandId === "all" ||
@@ -266,6 +268,8 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     initialCache?.horizonMonths ?? initialPreloadCache?.horizonMonths ?? 6
   );
   const [currentView, setCurrentView] = useState<"active" | "archive">("active");
+  const currentViewRef = useRef<"active" | "archive">(currentView);
+  currentViewRef.current = currentView;
   const [isCreator, setIsCreator] = useState<boolean>(initialCache?.isCreator ?? true);
   const [canInputIdeation, setCanInputIdeation] = useState<boolean>(
     initialCache?.canInputIdeation ?? true
@@ -787,7 +791,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
       const h = horizon ?? horizonMonths;
       const preloadUrl = `/api/tracker/preload${h ? `?horizonMonths=${encodeURIComponent(String(h))}` : ""}`;
-      const res = await fetch(preloadUrl, { signal: controller.signal });
+      const res = await fetch(preloadUrl, { cache: "no-store", signal: controller.signal });
       if (seq !== fetchSequenceRef.current) return;
 
       if (res.ok) {
@@ -819,12 +823,14 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
           nextTypes,
           resolvedHorizon
         );
-        const queryBrand = brandId !== undefined ? brandId : selectedBrandId;
-        applyUnifiedRowsFromMap(queryBrand, view, merged, nextBrands, nextTypes);
+        if (!isUnifiedViewRef.current) return;
+        const liveView = currentViewRef.current;
+        const liveBrand = brandId !== undefined ? brandId : selectedBrandIdRef.current;
+        applyUnifiedRowsFromMap(liveBrand, liveView, merged, nextBrands, nextTypes);
 
         const matchedBrand =
-          queryBrand && queryBrand !== "all"
-            ? nextBrands.find((b) => b.id === queryBrand || getBrandUrlSegment(b) === queryBrand)
+          liveBrand && liveBrand !== "all"
+            ? nextBrands.find((b) => b.id === liveBrand || getBrandUrlSegment(b) === liveBrand)
             : null;
         saveLastTrackerRoute(
           matchedBrand ? getBrandUrlSegment(matchedBrand) : "all",
@@ -883,7 +889,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
       const url = `/api/tracker?${params.toString()}`;
 
-      const res = await fetch(url, { signal: controller.signal });
+      const res = await fetch(url, { cache: "no-store", signal: controller.signal });
       if (seq !== fetchSequenceRef.current) {
         return;
       }
@@ -900,6 +906,11 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
             (options.expectedEpoch !== undefined &&
               options.expectedEpoch !== mutationEpochRef.current))
         ) {
+          return;
+        }
+        // If the user switched view (Active <-> Archive) while this request was in flight,
+        // do NOT overwrite the visible rows with stale view data.
+        if (seq !== fetchSequenceRef.current || view !== currentViewRef.current) {
           return;
         }
         setBrands(data.brands || []);
@@ -1089,12 +1100,12 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
           }, 2200);
 
           if (isUnifiedViewRef.current) {
-            void fetchPreloadBundle(horizonSnapshot, viewSnapshot, selectedBrandId, {
+            void fetchPreloadBundle(horizonSnapshot, currentViewRef.current, selectedBrandIdRef.current, {
               silent: true,
               expectedEpoch: epoch,
             });
           } else {
-            void fetchTrackerData(seriesIdSnapshot, horizonSnapshot, viewSnapshot, brandIdSnapshot, {
+            void fetchTrackerData(seriesIdSnapshot, horizonSnapshot, currentViewRef.current, brandIdSnapshot, {
               silent: true,
               expectedEpoch: epoch,
             });
@@ -1108,6 +1119,13 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
   useEffect(() => {
     resolvedIdMapRef.current.clear();
     queueKeyAliasRef.current.clear();
+
+    // Cancel any older in-flight fetch so switching Archive <-> Active fast cannot overwrite current view
+    fetchSequenceRef.current += 1;
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+      activeAbortRef.current = null;
+    }
 
     const hasPreloadForAll =
       Object.keys(allSeriesSnapshotsRef.current).length > 0 &&
@@ -1683,7 +1701,8 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
       prev.filter((r) => r.id !== itemId && r.id !== resolvedId)
     );
 
-    // Clear the sibling active/archive cache for this series so toggling Active <-> Archive stays fresh
+    // Clear stale tracker snapshots across active/archive so archived rows never resurrect on reload
+    removeSessionCache("tracker", true);
     const oppositeView = action === "archive" ? "archive" : "active";
     if (brandId && seriesConfig?.id) {
       removeSessionCache(getTrackerCacheKey(brandId, seriesConfig.id, oppositeView));
@@ -2519,8 +2538,14 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
           brandName={deletingRow.brand_name || activeContentType?.brand?.name || resolvedActiveBrand?.name}
           brandColor={deletingRow.brand_color || activeContentType?.brand?.color || resolvedActiveBrand?.color}
           onDeleted={() => {
-            invalidateDashboardCache();
+            const deletedId = deletingRow.id;
+            const resolvedDeletedId = resolveItemId(deletedId);
             setDeletingRow(null);
+            applyRowsUpdate((prev) =>
+              prev.filter((r) => r.id !== deletedId && r.id !== resolvedDeletedId)
+            );
+            removeSessionCache("tracker", true);
+            invalidateDashboardCache();
             fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
           }}
         />

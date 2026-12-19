@@ -151,7 +151,8 @@ export async function GET(req: NextRequest) {
         const activeRows = buildActiveMatrixRows(
           series,
           activeBySeries.get(series.id) || [],
-          horizonMonths
+          horizonMonths,
+          archiveBySeries.get(series.id) || []
         );
         entry.active = {
           brands: allowedBrands,

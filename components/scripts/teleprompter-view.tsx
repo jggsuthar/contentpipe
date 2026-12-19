@@ -15,6 +15,7 @@ import {
   AlignCenter,
   ScanLine,
   SlidersHorizontal,
+  RefreshCw,
 } from "lucide-react";
 import { ScriptRowData, ScriptColumnSchema } from "@/types/database";
 import {
@@ -30,6 +31,7 @@ interface TeleprompterViewProps {
   isNotesMainScript?: boolean;
   videoTitle: string;
   uniqueContentId: string | null;
+  onRefreshScript?: () => Promise<void> | void;
   onExit: () => void;
 }
 
@@ -42,6 +44,7 @@ export function TeleprompterView({
   isNotesMainScript = false,
   videoTitle,
   uniqueContentId,
+  onRefreshScript,
   onExit,
 }: TeleprompterViewProps) {
   const { theme } = useTheme();
@@ -49,37 +52,12 @@ export function TeleprompterView({
   const scrollAccumRef = useRef<number>(0);
 
   const notesHasText = useMemo(() => hasNotesContent(notesText), [notesText]);
-
-  // View Source: Table vs Notes
-  const [viewSource, setViewSource] = useState<"table" | "notes">(
-    isNotesMainScript && notesHasText ? "notes" : "table"
-  );
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const notesPages = useMemo(
     () => extractNotesPagesForTeleprompter(notesText),
     [notesText]
   );
-
-  // Surface color mode: defaults automatically to active app theme ("theme-dark" | "theme-bright"),
-  // with 1-click manual override for glass beamsplitter rigs needing dark background during daytime.
-  const [surfaceOverride, setSurfaceOverride] = useState<"dark" | "bright" | null>(null);
-  const isDarkSurface =
-    surfaceOverride !== null ? surfaceOverride === "dark" : theme === "theme-dark";
-
-  // Teleprompter Controls
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [scrollSpeed, setScrollSpeed] = useState(2); // 0.5x to 8x
-  const [fontSize, setFontSize] = useState(34); // 20 to 64px
-  const [lineHeight, setLineHeight] = useState(1.7);
-  const [isMirrored, setIsMirrored] = useState(false);
-  const [textAlign, setTextAlign] = useState<"left" | "center">(
-    isNotesMainScript && notesHasText ? "left" : "center"
-  );
-  const [readerWidth, setReaderWidth] = useState<PrompterWidth>("medium");
-  const [showGuide, setShowGuide] = useState(true);
-  const [hudHidden, setHudHidden] = useState(false);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
-  const [scrollProgress, setScrollProgress] = useState(0);
 
   // Identify dynamic dialogue & roll columns
   const dialogueColId = useMemo(() => {
@@ -102,6 +80,107 @@ export function TeleprompterView({
     const byName = columns.find((c) => (c.name || "").toLowerCase().includes("roll"));
     return byName?.id || "col_roll";
   }, [columns]);
+
+  const renderedDialogueRows = useMemo(() => {
+    return rows
+      .map((row) => {
+        let rawDialogue: unknown =
+          row[dialogueColId] ?? row.col_dialogue ?? row.dialogue ?? "";
+
+        if (!rawDialogue && columns && columns.length > 0) {
+          for (const c of columns) {
+            if (c.type === "text" && row[c.id]) {
+              rawDialogue = row[c.id];
+              break;
+            }
+          }
+        }
+
+        const dialogueText = String(rawDialogue || "").trim();
+        if (!dialogueText) return null;
+
+        const rawRoll = row[rollColId] ?? row.col_roll ?? row.roll_type ?? "";
+        const rollText = String(rawRoll).trim();
+        const rawCue = row.col_visual ?? row.description ?? "";
+        const cueText = String(rawCue).trim();
+
+        return { srNo: row.sr_no, dialogueText, rollText, cueText };
+      })
+      .filter(Boolean) as {
+      srNo: number;
+      dialogueText: string;
+      rollText: string;
+      cueText: string;
+    }[];
+  }, [rows, columns, dialogueColId, rollColId]);
+
+  const defaultToNotes =
+    notesHasText && (isNotesMainScript || renderedDialogueRows.length === 0);
+
+  // View Source: Table vs Notes
+  const [viewSource, setViewSource] = useState<"table" | "notes">(
+    defaultToNotes ? "notes" : "table"
+  );
+
+  // If the active source is empty after a live refresh while the other source has script text, switch cleanly
+  useEffect(() => {
+    if (viewSource === "table" && renderedDialogueRows.length === 0 && notesHasText) {
+      setViewSource("notes");
+      setTextAlign("left");
+    } else if (viewSource === "notes" && !notesHasText && renderedDialogueRows.length > 0) {
+      setViewSource("table");
+    }
+  }, [viewSource, renderedDialogueRows.length, notesHasText]);
+
+  const handleManualRefresh = useCallback(async () => {
+    if (!onRefreshScript || isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await onRefreshScript();
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [onRefreshScript, isRefreshing]);
+
+  // Auto-sync latest script when returning focus to the teleprompter window/tab
+  useEffect(() => {
+    if (!onRefreshScript) return;
+    const handleFocus = () => {
+      void onRefreshScript();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void onRefreshScript();
+      }
+    };
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [onRefreshScript]);
+
+  // Surface color mode: defaults automatically to active app theme ("theme-dark" | "theme-bright"),
+  // with 1-click manual override for glass beamsplitter rigs needing dark background during daytime.
+  const [surfaceOverride, setSurfaceOverride] = useState<"dark" | "bright" | null>(null);
+  const isDarkSurface =
+    surfaceOverride !== null ? surfaceOverride === "dark" : theme === "theme-dark";
+
+  // Teleprompter Controls
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [scrollSpeed, setScrollSpeed] = useState(2); // 0.5x to 8x
+  const [fontSize, setFontSize] = useState(34); // 20 to 64px
+  const [lineHeight, setLineHeight] = useState(1.7);
+  const [isMirrored, setIsMirrored] = useState(false);
+  const [textAlign, setTextAlign] = useState<"left" | "center">(
+    defaultToNotes ? "left" : "center"
+  );
+  const [readerWidth, setReaderWidth] = useState<PrompterWidth>("medium");
+  const [showGuide, setShowGuide] = useState(true);
+  const [hudHidden, setHudHidden] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [scrollProgress, setScrollProgress] = useState(0);
 
   const syncProgress = useCallback(() => {
     const el = containerRef.current;
@@ -238,39 +317,6 @@ export function TeleprompterView({
         progressBar: "bg-indigo-600",
       };
 
-  const renderedDialogueRows = useMemo(() => {
-    return rows
-      .map((row) => {
-        let rawDialogue: unknown =
-          row[dialogueColId] ?? row.col_dialogue ?? row.dialogue ?? "";
-
-        if (!rawDialogue && columns && columns.length > 0) {
-          for (const c of columns) {
-            if (c.type === "text" && row[c.id]) {
-              rawDialogue = row[c.id];
-              break;
-            }
-          }
-        }
-
-        const dialogueText = String(rawDialogue || "").trim();
-        if (!dialogueText) return null;
-
-        const rawRoll = row[rollColId] ?? row.col_roll ?? row.roll_type ?? "";
-        const rollText = String(rawRoll).trim();
-        const rawCue = row.col_visual ?? row.description ?? "";
-        const cueText = String(rawCue).trim();
-
-        return { srNo: row.sr_no, dialogueText, rollText, cueText };
-      })
-      .filter(Boolean) as {
-      srNo: number;
-      dialogueText: string;
-      rollText: string;
-      cueText: string;
-    }[];
-  }, [rows, columns, dialogueColId, rollColId]);
-
   return (
     <div
       className={`fixed inset-0 z-50 flex flex-col overflow-hidden select-none font-sans transition-colors duration-200 ${palette.root}`}
@@ -331,6 +377,18 @@ export function TeleprompterView({
             </span>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {onRefreshScript && (
+                <button
+                  type="button"
+                  onClick={handleManualRefresh}
+                  disabled={isRefreshing}
+                  className={`min-h-[36px] min-w-[36px] p-1.5 rounded-xl border flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 ${palette.btn}`}
+                  title="Sync latest saved script"
+                  aria-label="Sync latest saved script"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+                </button>
+              )}
               {notesHasText && (
                 <div className={`flex items-center p-0.5 rounded-xl border ${palette.pillTrack}`}>
                   <button
@@ -413,6 +471,19 @@ export function TeleprompterView({
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
+
+              {onRefreshScript && (
+                <button
+                  type="button"
+                  onClick={handleManualRefresh}
+                  disabled={isRefreshing}
+                  className={`p-2 rounded-xl border transition-colors cursor-pointer disabled:opacity-50 ${palette.btn}`}
+                  title="Sync latest saved script"
+                  aria-label="Sync latest saved script"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+                </button>
+              )}
 
               <button
                 type="button"
