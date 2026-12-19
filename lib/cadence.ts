@@ -30,6 +30,24 @@ const INDEX_TO_DAY_NAME = [
   "Saturday",
 ];
 
+function alignToMondayUtcNoon(date: Date): Date {
+  const aligned = new Date(
+    Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      date.getUTCDate(),
+      12,
+      0,
+      0,
+      0
+    )
+  );
+  // Align to Monday (ISO Mon–Sun week matching Settings Upload Days picker)
+  const daysSinceMonday = (aligned.getUTCDay() + 6) % 7;
+  aligned.setUTCDate(aligned.getUTCDate() - daysSinceMonday);
+  return aligned;
+}
+
 /**
  * Returns an array of target Publish Dates based on the Content Type cadence.
  */
@@ -68,23 +86,8 @@ export function generateFuturePublishDates(
   // Anchor date for multi-week cycles (default to start date or reference date)
   const rawAnchor = config.cadence_start_date
     ? new Date(config.cadence_start_date)
-    : null;
-  const anchorDate = rawAnchor
-    ? new Date(
-        Date.UTC(
-          rawAnchor.getUTCFullYear(),
-          rawAnchor.getUTCMonth(),
-          rawAnchor.getUTCDate(),
-          12,
-          0,
-          0,
-          0
-        )
-      )
     : new Date(Date.UTC(refYear, refMonth, refDay, 12, 0, 0, 0));
-
-  // Align anchor to the start of its week (Sunday) in UTC
-  anchorDate.setUTCDate(anchorDate.getUTCDate() - anchorDate.getUTCDay());
+  const anchorDate = alignToMondayUtcNoon(rawAnchor);
 
   // Calculate rolling horizon end date: covers the next `horizonMonths` full calendar months
   const horizonEndDate = new Date(
@@ -173,18 +176,7 @@ export function checkDateCadenceMatch(
   const rawAnchor = config.cadence_start_date
     ? new Date(config.cadence_start_date)
     : new Date();
-  const anchorDate = new Date(
-    Date.UTC(
-      rawAnchor.getUTCFullYear(),
-      rawAnchor.getUTCMonth(),
-      rawAnchor.getUTCDate(),
-      12,
-      0,
-      0,
-      0
-    )
-  );
-  anchorDate.setUTCDate(anchorDate.getUTCDate() - anchorDate.getUTCDay());
+  const anchorDate = alignToMondayUtcNoon(rawAnchor);
 
   const msDiff = checkDate.getTime() - anchorDate.getTime();
   const daysDiff = Math.round(msDiff / (1000 * 60 * 60 * 24));

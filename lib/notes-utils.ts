@@ -660,83 +660,109 @@ function findTagMatchesInText(
   const overlapsClaimed = (start: number, end: number) =>
     claimed.some((c) => start < c.end && end > c.start);
 
-  for (const tag of tags) {
-    if (!tag.enabled || !tag.startTag || !tag.endTag) continue;
+  const isCharClaimed = (idx: number) =>
+    claimed.some((c) => idx >= c.start && idx < c.end);
 
+  // Match longer/more-specific delimiters before shorter prefix delimiters
+  // (e.g. `{{...}}` before `{...}`, `[[...]]` before `[...]`), breaking ties by user list order.
+  const candidates: {
+    tag: TeleprompterTagDefinition;
+    startTag: string;
+    endTag: string;
+    priority: number;
+  }[] = [];
+
+  tags.forEach((tag, priority) => {
+    if (!tag.enabled || !tag.startTag || !tag.endTag) return;
     const pairs = [
       { startTag: tag.startTag, endTag: tag.endTag },
       ...(tag.aliases || []),
     ];
-
     for (const pair of pairs) {
-      const sTag = pair.startTag;
-      const eTag = pair.endTag;
-      if (!sTag || !eTag) continue;
+      if (!pair.startTag || !pair.endTag) continue;
+      candidates.push({
+        tag,
+        startTag: pair.startTag,
+        endTag: pair.endTag,
+        priority,
+      });
+    }
+  });
 
-      // Balanced single-character distinct delimiters (e.g. "{" and "}")
-      if (sTag.length === 1 && eTag.length === 1 && sTag !== eTag) {
-        const searchStr = tag.caseSensitive ? fullText : fullText.toLowerCase();
-        const sCh = tag.caseSensitive ? sTag : sTag.toLowerCase();
-        const eCh = tag.caseSensitive ? eTag : eTag.toLowerCase();
+  candidates.sort((a, b) => {
+    const lenDiff =
+      b.startTag.length + b.endTag.length - (a.startTag.length + a.endTag.length);
+    if (lenDiff !== 0) return lenDiff;
+    const startDiff = b.startTag.length - a.startTag.length;
+    if (startDiff !== 0) return startDiff;
+    return a.priority - b.priority;
+  });
 
-        let depth = 0;
-        let openPos = -1;
-        for (let i = 0; i < searchStr.length; i++) {
-          const ch = searchStr[i];
-          if (ch === sCh) {
-            if (depth === 0) openPos = i;
-            depth++;
-          } else if (ch === eCh && depth > 0) {
-            depth--;
-            if (depth === 0 && openPos >= 0) {
-              const closeEnd = i + 1;
-              if (!overlapsClaimed(openPos, closeEnd)) {
-                claimed.push({ start: openPos, end: closeEnd });
-                matches.push({
-                  tag,
-                  openStart: openPos,
-                  openEnd: openPos + 1,
-                  bodyStart: openPos + 1,
-                  bodyEnd: i,
-                  closeStart: i,
-                  closeEnd,
-                });
-              }
-              openPos = -1;
+  for (const { tag, startTag: sTag, endTag: eTag } of candidates) {
+    // Balanced single-character distinct delimiters (e.g. "{" and "}")
+    if (sTag.length === 1 && eTag.length === 1 && sTag !== eTag) {
+      const searchStr = tag.caseSensitive ? fullText : fullText.toLowerCase();
+      const sCh = tag.caseSensitive ? sTag : sTag.toLowerCase();
+      const eCh = tag.caseSensitive ? eTag : eTag.toLowerCase();
+
+      let depth = 0;
+      let openPos = -1;
+      for (let i = 0; i < searchStr.length; i++) {
+        if (isCharClaimed(i)) continue;
+        const ch = searchStr[i];
+        if (ch === sCh) {
+          if (depth === 0) openPos = i;
+          depth++;
+        } else if (ch === eCh && depth > 0) {
+          depth--;
+          if (depth === 0 && openPos >= 0) {
+            const closeEnd = i + 1;
+            if (!overlapsClaimed(openPos, closeEnd)) {
+              claimed.push({ start: openPos, end: closeEnd });
+              matches.push({
+                tag,
+                openStart: openPos,
+                openEnd: openPos + 1,
+                bodyStart: openPos + 1,
+                bodyEnd: i,
+                closeStart: i,
+                closeEnd,
+              });
             }
+            openPos = -1;
           }
         }
-        continue;
       }
+      continue;
+    }
 
-      // General delimiter pair (multi-char tags like [TAB-ANNOTATION]...[/TAB-ANNOTATION] or identical chars like **...**)
-      const flags = tag.caseSensitive ? "g" : "gi";
-      const regex = new RegExp(
-        `(${escapeRegExp(sTag)})([\\s\\S]*?)(${escapeRegExp(eTag)})`,
-        flags
-      );
+    // General delimiter pair (multi-char tags like {{...}} or [TAB-ANNOTATION]...[/TAB-ANNOTATION])
+    const flags = tag.caseSensitive ? "g" : "gi";
+    const regex = new RegExp(
+      `(${escapeRegExp(sTag)})([\\s\\S]*?)(${escapeRegExp(eTag)})`,
+      flags
+    );
 
-      let m: RegExpExecArray | null;
-      while ((m = regex.exec(fullText)) !== null) {
-        const openStart = m.index;
-        const openEnd = openStart + m[1].length;
-        const bodyStart = openEnd;
-        const bodyEnd = bodyStart + m[2].length;
-        const closeStart = bodyEnd;
-        const closeEnd = closeStart + m[3].length;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(fullText)) !== null) {
+      const openStart = m.index;
+      const openEnd = openStart + m[1].length;
+      const bodyStart = openEnd;
+      const bodyEnd = bodyStart + m[2].length;
+      const closeStart = bodyEnd;
+      const closeEnd = closeStart + m[3].length;
 
-        if (!overlapsClaimed(openStart, closeEnd)) {
-          claimed.push({ start: openStart, end: closeEnd });
-          matches.push({
-            tag,
-            openStart,
-            openEnd,
-            bodyStart,
-            bodyEnd,
-            closeStart,
-            closeEnd,
-          });
-        }
+      if (!overlapsClaimed(openStart, closeEnd)) {
+        claimed.push({ start: openStart, end: closeEnd });
+        matches.push({
+          tag,
+          openStart,
+          openEnd,
+          bodyStart,
+          bodyEnd,
+          closeStart,
+          closeEnd,
+        });
       }
     }
   }

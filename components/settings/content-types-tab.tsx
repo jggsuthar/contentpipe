@@ -34,6 +34,7 @@ import {
 import { getRoleConfigForContentType } from "@/lib/permissions";
 import { PublishDatesOrganizerModal } from "@/components/tracker/publish-dates-organizer-modal";
 import { SeriesIcon, SeriesIconPicker } from "@/components/series-icon";
+import { generateFuturePublishDates } from "@/lib/cadence";
 import {
   getSessionCache,
   hydrateSessionCacheFromStorage,
@@ -568,6 +569,7 @@ export function ContentTypesTab() {
   const [typeCadence, setTypeCadence] = useState<
     "weekly" | "biweekly" | "triweekly" | "quadrupleweekly"
   >("weekly");
+  const [typeCadenceStartDate, setTypeCadenceStartDate] = useState<string>("");
   const [typeUploadDays, setTypeUploadDays] = useState<string[]>(["Tuesday"]);
   const [typeIdGen, setTypeIdGen] = useState<"sequential" | "date_counter">("date_counter");
 
@@ -887,6 +889,10 @@ export function ContentTypesTab() {
           prefix: typePrefix.trim() || null,
           suffix: typeSuffix.trim() || null,
           cadence_type: typeCadence,
+          cadence_start_date:
+            typeCadence !== "weekly" && typeCadenceStartDate
+              ? `${typeCadenceStartDate}T12:00:00.000Z`
+              : null,
           upload_days: typeUploadDays,
           id_generation_type: typeIdGen,
         }),
@@ -914,8 +920,14 @@ export function ContentTypesTab() {
     e.preventDefault();
     if (!selectedType || !typeName.trim()) return;
 
+    const prevAnchorKey = selectedType.cadence_start_date
+      ? new Date(selectedType.cadence_start_date).toISOString().split("T")[0]
+      : "";
+    const nextAnchorKey = typeCadence !== "weekly" ? typeCadenceStartDate : "";
+
     const cadenceChanged =
       selectedType.cadence_type !== typeCadence ||
+      prevAnchorKey !== nextAnchorKey ||
       JSON.stringify(selectedType.upload_days || []) !== JSON.stringify(typeUploadDays);
 
     try {
@@ -932,6 +944,10 @@ export function ContentTypesTab() {
           prefix: typePrefix.trim() || null,
           suffix: typeSuffix.trim() || null,
           cadence_type: typeCadence,
+          cadence_start_date:
+            typeCadence !== "weekly" && typeCadenceStartDate
+              ? `${typeCadenceStartDate}T12:00:00.000Z`
+              : null,
           upload_days: typeUploadDays,
           id_generation_type: typeIdGen,
         }),
@@ -951,6 +967,10 @@ export function ContentTypesTab() {
         brand_id: targetBrandId,
         name: typeName.trim(),
         cadence_type: typeCadence,
+        cadence_start_date:
+          typeCadence !== "weekly" && typeCadenceStartDate
+            ? `${typeCadenceStartDate}T12:00:00.000Z`
+            : null,
         upload_days: typeUploadDays,
       };
       resetTypeForm();
@@ -1553,6 +1573,14 @@ export function ContentTypesTab() {
     }
   };
 
+  const todayLocalDateInput = () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  };
+
   const resetTypeForm = () => {
     setTypeBrandId(selectedBrand?.id || brands[0]?.id || "");
     setTypeName("");
@@ -1561,6 +1589,7 @@ export function ContentTypesTab() {
     setTypePrefix("");
     setTypeSuffix("");
     setTypeCadence("weekly");
+    setTypeCadenceStartDate(todayLocalDateInput());
     setTypeUploadDays(["Tuesday"]);
     setTypeIdGen("date_counter");
     setTypeFormError(null);
@@ -1574,6 +1603,11 @@ export function ContentTypesTab() {
     setTypePrefix(type.prefix || "");
     setTypeSuffix(type.suffix || "");
     setTypeCadence(type.cadence_type);
+    setTypeCadenceStartDate(
+      type.cadence_start_date
+        ? new Date(type.cadence_start_date).toISOString().split("T")[0]
+        : todayLocalDateInput()
+    );
     setTypeUploadDays(type.upload_days || ["Tuesday"]);
     setTypeIdGen(type.id_generation_type || "date_counter");
     setTypeFormError(null);
@@ -1869,6 +1903,24 @@ export function ContentTypesTab() {
                   <span className="px-2.5 py-1 rounded-lg glass-subtle font-mono text-[11px] text-foreground">
                     {formatCadenceSummary(selectedType)}
                   </span>
+                  {selectedType.cadence_type !== "weekly" && (
+                    <span
+                      className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border ${
+                        selectedType.cadence_start_date
+                          ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/25"
+                          : "bg-amber-500/10 text-amber-500 border-amber-500/25"
+                      }`}
+                      title="Week 1 Anchor Date used to lock multi-week cycle alternation"
+                    >
+                      {selectedType.cadence_start_date
+                        ? `W1 Anchor: ${new Date(selectedType.cadence_start_date).toLocaleDateString("en-US", {
+                            weekday: "short",
+                            day: "numeric",
+                            month: "short",
+                          })}`
+                        : "W1 Anchor: Not set"}
+                    </span>
+                  )}
                   <span className="px-2.5 py-1 rounded-lg glass-subtle font-mono text-[11px] text-muted-foreground">
                     {localTasks.length} Stages • {selectedType.misc_tasks?.length || 0} Misc Checks
                   </span>
@@ -3043,6 +3095,65 @@ export function ContentTypesTab() {
                 onChange={setTypeUploadDays}
               />
 
+              {typeCadence !== "weekly" && (
+                <div className="p-3 rounded-xl border border-primary/25 bg-primary/5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-semibold text-foreground flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-primary" />
+                      <span>Week 1 Anchor Date *</span>
+                    </label>
+                    <span className="text-[10px] font-mono text-muted-foreground">
+                      Locks W1 / W2 alternation
+                    </span>
+                  </div>
+                  <input
+                    type="date"
+                    required
+                    value={typeCadenceStartDate}
+                    onChange={(e) => setTypeCadenceStartDate(e.target.value)}
+                    className="w-full h-9 px-3 rounded-xl bg-background border border-border focus:outline-none focus:border-primary font-mono text-xs"
+                  />
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Pick any date that falls inside <strong className="text-foreground">Week 1</strong>{" "}
+                    (Mon–Sun) of your cycle. All future slots calculate permanently from that week.
+                  </p>
+                  {typeCadenceStartDate && typeUploadDays.length > 0 && (() => {
+                    const previewDates = generateFuturePublishDates(
+                      {
+                        cadence_type: typeCadence,
+                        cadence_start_date: `${typeCadenceStartDate}T12:00:00.000Z`,
+                        upload_days: typeUploadDays,
+                      },
+                      2
+                    ).slice(0, 6);
+                    if (previewDates.length === 0) return null;
+                    return (
+                      <div className="pt-1 border-t border-border/60 space-y-1">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground block">
+                          Next Upcoming Slots Preview:
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {previewDates.map((d) => {
+                            const wd = d.toLocaleDateString("en-US", {
+                              weekday: "short",
+                              timeZone: "UTC",
+                            });
+                            return (
+                              <span
+                                key={d.toISOString()}
+                                className="px-2 py-0.5 rounded-md bg-background/80 border border-border font-mono text-[10px] text-foreground"
+                              >
+                                {wd} {d.getUTCDate()}/{d.getUTCMonth() + 1}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
               <label className="flex items-start gap-3 p-3 rounded-xl border border-border bg-muted/40 hover:bg-muted/60 cursor-pointer transition-colors">
                 <input
                   type="checkbox"
@@ -3184,6 +3295,65 @@ export function ContentTypesTab() {
                 uploadDays={typeUploadDays}
                 onChange={setTypeUploadDays}
               />
+
+              {typeCadence !== "weekly" && (
+                <div className="p-3 rounded-xl border border-primary/25 bg-primary/5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-semibold text-foreground flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-primary" />
+                      <span>Week 1 Anchor Date *</span>
+                    </label>
+                    <span className="text-[10px] font-mono text-muted-foreground">
+                      Locks W1 / W2 alternation
+                    </span>
+                  </div>
+                  <input
+                    type="date"
+                    required
+                    value={typeCadenceStartDate}
+                    onChange={(e) => setTypeCadenceStartDate(e.target.value)}
+                    className="w-full h-9 px-3 rounded-xl bg-background border border-border focus:outline-none focus:border-primary font-mono text-xs"
+                  />
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Pick any date that falls inside <strong className="text-foreground">Week 1</strong>{" "}
+                    (Mon–Sun) of your cycle. All future slots calculate permanently from that week.
+                  </p>
+                  {typeCadenceStartDate && typeUploadDays.length > 0 && (() => {
+                    const previewDates = generateFuturePublishDates(
+                      {
+                        cadence_type: typeCadence,
+                        cadence_start_date: `${typeCadenceStartDate}T12:00:00.000Z`,
+                        upload_days: typeUploadDays,
+                      },
+                      2
+                    ).slice(0, 6);
+                    if (previewDates.length === 0) return null;
+                    return (
+                      <div className="pt-1 border-t border-border/60 space-y-1">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground block">
+                          Next Upcoming Slots Preview:
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {previewDates.map((d) => {
+                            const wd = d.toLocaleDateString("en-US", {
+                              weekday: "short",
+                              timeZone: "UTC",
+                            });
+                            return (
+                              <span
+                                key={d.toISOString()}
+                                className="px-2 py-0.5 rounded-md bg-background/80 border border-border font-mono text-[10px] text-foreground"
+                              >
+                                {wd} {d.getUTCDate()}/{d.getUTCMonth() + 1}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
 
               <label className="flex items-start gap-3 p-3 rounded-xl border border-border bg-muted/40 hover:bg-muted/60 cursor-pointer transition-colors">
                 <input
