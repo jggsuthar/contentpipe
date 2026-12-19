@@ -687,29 +687,46 @@ export function TeleprompterView({
                 </div>
               ) : (
                 <>
-                  {notesPages.some((p) => p.hasDialogueHighlights) && (
+                  {notesPages.some((p) => p.hasDialogueHighlights || p.hasTabAnnotations) && (
                     <div
                       className={`mb-4 px-4 flex flex-wrap items-center gap-3 text-[11px] font-mono select-none ${palette.muted}`}
                     >
-                      <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded font-semibold ${
-                            isDarkSurface
-                              ? "bg-emerald-500/25 text-white border-b-2 border-emerald-400/70"
-                              : "bg-amber-300/55 text-slate-950 border-b-2 border-amber-500/80"
-                          }`}
-                        >
-                          {"{Spoken Dialogue}"}
+                      {notesPages.some((p) => p.hasDialogueHighlights) && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded font-semibold ${
+                              isDarkSurface
+                                ? "bg-emerald-500/25 text-white border-b-2 border-emerald-400/70"
+                                : "bg-amber-300/55 text-slate-950 border-b-2 border-amber-500/80"
+                            }`}
+                          >
+                            {"{Spoken Dialogue}"}
+                          </span>
                         </span>
-                      </span>
+                      )}
+                      {notesPages.some((p) => p.hasTabAnnotations) && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold ${
+                              isDarkSurface
+                                ? "bg-sky-500/20 text-sky-200 border border-dashed border-sky-400/70"
+                                : "bg-sky-200/70 text-sky-950 border border-dashed border-sky-500/80"
+                            }`}
+                          >
+                            <span>✎ TAB</span>
+                            <span>Tablet Draw Cue</span>
+                          </span>
+                        </span>
+                      )}
                       <span>vs. Script Meta / Cues</span>
                     </div>
                   )}
                   {notesPages.map((page) => {
-                    const dialogueHighlightClasses = page.hasDialogueHighlights
+                    const hasAnyMarkers = page.hasDialogueHighlights || page.hasTabAnnotations;
+                    const dialogueHighlightClasses = hasAnyMarkers
                       ? isDarkSurface
-                        ? "text-slate-400/85 font-normal [&_.cp-dialogue-highlight]:text-white [&_.cp-dialogue-highlight]:font-semibold [&_.cp-dialogue-highlight]:bg-emerald-500/25 [&_.cp-dialogue-highlight]:border-b-2 [&_.cp-dialogue-highlight]:border-emerald-400/70 [&_.cp-dialogue-highlight]:rounded-sm [&_.cp-dialogue-highlight]:px-[3px] [&_.cp-dialogue-highlight]:py-0.5 [&_.cp-dialogue-highlight]:[box-decoration-break:clone] [&_.cp-dialogue-brace]:text-emerald-300/65 [&_.cp-dialogue-brace]:bg-emerald-500/20 [&_.cp-dialogue-brace]:text-[0.8em] [&_.cp-dialogue-brace]:font-mono [&_.cp-dialogue-brace]:px-0.5 [&_.cp-dialogue-brace]:rounded-sm"
-                        : "text-slate-500 font-normal [&_.cp-dialogue-highlight]:text-slate-950 [&_.cp-dialogue-highlight]:font-semibold [&_.cp-dialogue-highlight]:bg-amber-300/55 [&_.cp-dialogue-highlight]:border-b-2 [&_.cp-dialogue-highlight]:border-amber-500/80 [&_.cp-dialogue-highlight]:rounded-sm [&_.cp-dialogue-highlight]:px-[3px] [&_.cp-dialogue-highlight]:py-0.5 [&_.cp-dialogue-highlight]:[box-decoration-break:clone] [&_.cp-dialogue-brace]:text-amber-700/70 [&_.cp-dialogue-brace]:bg-amber-300/45 [&_.cp-dialogue-brace]:text-[0.8em] [&_.cp-dialogue-brace]:font-mono [&_.cp-dialogue-brace]:px-0.5 [&_.cp-dialogue-brace]:rounded-sm"
+                        ? "text-slate-400/85 font-normal [&_.cp-dialogue-highlight]:text-white [&_.cp-dialogue-highlight]:font-semibold [&_.cp-dialogue-highlight]:bg-emerald-500/25 [&_.cp-dialogue-highlight]:border-b-2 [&_.cp-dialogue-highlight]:border-emerald-400/70 [&_.cp-dialogue-highlight]:rounded-sm [&_.cp-dialogue-highlight]:px-[3px] [&_.cp-dialogue-highlight]:py-0.5 [&_.cp-dialogue-highlight]:[box-decoration-break:clone] [&_.cp-dialogue-brace]:text-emerald-300/65 [&_.cp-dialogue-brace]:bg-emerald-500/20 [&_.cp-dialogue-brace]:text-[0.8em] [&_.cp-dialogue-brace]:font-mono [&_.cp-dialogue-brace]:px-0.5 [&_.cp-dialogue-brace]:rounded-sm [&_.cp-tab-annotation]:text-sky-100 [&_.cp-tab-annotation]:italic [&_.cp-tab-annotation]:font-medium [&_.cp-tab-annotation]:bg-sky-500/20 [&_.cp-tab-annotation]:border [&_.cp-tab-annotation]:border-dashed [&_.cp-tab-annotation]:border-sky-400/65 [&_.cp-tab-annotation]:rounded-md [&_.cp-tab-annotation]:px-1.5 [&_.cp-tab-annotation]:py-0.5 [&_.cp-tab-annotation]:[box-decoration-break:clone] [&_.cp-tab-annotation-tag]:inline-block [&_.cp-tab-annotation-tag]:align-middle [&_.cp-tab-annotation-tag]:mr-1.5 [&_.cp-tab-annotation-tag]:px-1.5 [&_.cp-tab-annotation-tag]:py-0.5 [&_.cp-tab-annotation-tag]:rounded [&_.cp-tab-annotation-tag]:bg-sky-400 [&_.cp-tab-annotation-tag]:text-slate-950 [&_.cp-tab-annotation-tag]:font-mono [&_.cp-tab-annotation-tag]:font-bold [&_.cp-tab-annotation-tag]:not-italic [&_.cp-tab-annotation-tag]:text-[0.48em] [&_.cp-tab-annotation-tag]:tracking-wider"
+                        : "text-slate-500 font-normal [&_.cp-dialogue-highlight]:text-slate-950 [&_.cp-dialogue-highlight]:font-semibold [&_.cp-dialogue-highlight]:bg-amber-300/55 [&_.cp-dialogue-highlight]:border-b-2 [&_.cp-dialogue-highlight]:border-amber-500/80 [&_.cp-dialogue-highlight]:rounded-sm [&_.cp-dialogue-highlight]:px-[3px] [&_.cp-dialogue-highlight]:py-0.5 [&_.cp-dialogue-highlight]:[box-decoration-break:clone] [&_.cp-dialogue-brace]:text-amber-700/70 [&_.cp-dialogue-brace]:bg-amber-300/45 [&_.cp-dialogue-brace]:text-[0.8em] [&_.cp-dialogue-brace]:font-mono [&_.cp-dialogue-brace]:px-0.5 [&_.cp-dialogue-brace]:rounded-sm [&_.cp-tab-annotation]:text-sky-950 [&_.cp-tab-annotation]:italic [&_.cp-tab-annotation]:font-medium [&_.cp-tab-annotation]:bg-sky-200/70 [&_.cp-tab-annotation]:border [&_.cp-tab-annotation]:border-dashed [&_.cp-tab-annotation]:border-sky-500/80 [&_.cp-tab-annotation]:rounded-md [&_.cp-tab-annotation]:px-1.5 [&_.cp-tab-annotation]:py-0.5 [&_.cp-tab-annotation]:[box-decoration-break:clone] [&_.cp-tab-annotation-tag]:inline-block [&_.cp-tab-annotation-tag]:align-middle [&_.cp-tab-annotation-tag]:mr-1.5 [&_.cp-tab-annotation-tag]:px-1.5 [&_.cp-tab-annotation-tag]:py-0.5 [&_.cp-tab-annotation-tag]:rounded [&_.cp-tab-annotation-tag]:bg-sky-600 [&_.cp-tab-annotation-tag]:text-white [&_.cp-tab-annotation-tag]:font-mono [&_.cp-tab-annotation-tag]:font-bold [&_.cp-tab-annotation-tag]:not-italic [&_.cp-tab-annotation-tag]:text-[0.48em] [&_.cp-tab-annotation-tag]:tracking-wider"
                       : "font-medium";
 
                     return (

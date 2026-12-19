@@ -587,6 +587,143 @@ export function highlightDialogueBracesInHtml(rawHtml: string): {
 }
 
 /**
+ * Wraps tablet drawing instructions enclosed in `[TAB-ANNOTATION]...[/TAB-ANNOTATION]`
+ * (also tolerating the common `[/TAB-ANNITATION]` / `[TAB-ANNITATION]` spelling)
+ * with `.cp-tab-annotation` and a compact `.cp-tab-annotation-tag` badge so creators
+ * can instantly distinguish tablet-drawing cues from spoken `{dialogue}` and plain meta notes.
+ */
+export function highlightTabAnnotationsInHtml(rawHtml: string): {
+  html: string;
+  hasAnnotations: boolean;
+} {
+  if (
+    !rawHtml ||
+    !/\[TAB-ANN[OI]TATION\]/i.test(rawHtml) ||
+    typeof DOMParser === "undefined"
+  ) {
+    return { html: rawHtml, hasAnnotations: false };
+  }
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${rawHtml}</div>`, "text/html");
+    const root = doc.body.firstElementChild;
+    if (!root) return { html: rawHtml, hasAnnotations: false };
+
+    const textNodes: Text[] = [];
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let current = walker.nextNode();
+    while (current) {
+      if (current.nodeValue && current.nodeValue.length > 0) {
+        textNodes.push(current as Text);
+      }
+      current = walker.nextNode();
+    }
+
+    if (textNodes.length === 0) {
+      return { html: rawHtml, hasAnnotations: false };
+    }
+
+    const nodeStarts: number[] = [];
+    let fullText = "";
+    for (const node of textNodes) {
+      nodeStarts.push(fullText.length);
+      fullText += node.nodeValue || "";
+    }
+
+    const regex = /(\[TAB-ANN[OI]TATION\])([\s\S]*?)(\[\/TAB-ANN[OI]TATION\])/gi;
+    const matches: {
+      openStart: number;
+      openEnd: number;
+      bodyStart: number;
+      bodyEnd: number;
+      closeStart: number;
+      closeEnd: number;
+    }[] = [];
+
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(fullText)) !== null) {
+      const openStart = m.index;
+      const openEnd = openStart + m[1].length;
+      const bodyStart = openEnd;
+      const bodyEnd = bodyStart + m[2].length;
+      const closeStart = bodyEnd;
+      const closeEnd = closeStart + m[3].length;
+      matches.push({ openStart, openEnd, bodyStart, bodyEnd, closeStart, closeEnd });
+    }
+
+    if (matches.length === 0) {
+      return { html: rawHtml, hasAnnotations: false };
+    }
+
+    for (let ni = 0; ni < textNodes.length; ni++) {
+      const node = textNodes[ni];
+      const val = node.nodeValue || "";
+      const nodeStart = nodeStarts[ni];
+      const nodeEnd = nodeStart + val.length;
+
+      // 0 = outside, 1 = annotation body, 2 = first char of open tag (render badge), 3 = rest of open/close tags (strip)
+      const flags = new Uint8Array(val.length);
+      let hasAny = false;
+
+      for (const r of matches) {
+        if (nodeEnd <= r.openStart || nodeStart >= r.closeEnd) continue;
+
+        const markRange = (gStart: number, gEnd: number, flag: number) => {
+          const from = Math.max(0, gStart - nodeStart);
+          const to = Math.min(val.length, gEnd - nodeStart);
+          for (let i = from; i < to; i++) {
+            flags[i] = flag;
+            hasAny = true;
+          }
+        };
+
+        markRange(r.openStart, r.openEnd, 3);
+        if (r.openStart >= nodeStart && r.openStart < nodeEnd) {
+          flags[r.openStart - nodeStart] = 2;
+          hasAny = true;
+        }
+        markRange(r.bodyStart, r.bodyEnd, 1);
+        markRange(r.closeStart, r.closeEnd, 3);
+      }
+
+      if (!hasAny) continue;
+
+      const frag = doc.createDocumentFragment();
+      let cursor = 0;
+      while (cursor < val.length) {
+        const flag = flags[cursor];
+        let end = cursor + 1;
+        while (end < val.length && flags[end] === flag) end++;
+        const slice = val.slice(cursor, end);
+
+        if (flag === 0) {
+          frag.appendChild(doc.createTextNode(slice));
+        } else if (flag === 2) {
+          const badge = doc.createElement("span");
+          badge.className = "cp-tab-annotation-tag";
+          badge.textContent = "✎ TAB";
+          frag.appendChild(badge);
+        } else if (flag === 1) {
+          const span = doc.createElement("span");
+          span.className = "cp-tab-annotation";
+          span.textContent = slice;
+          frag.appendChild(span);
+        }
+        // flag === 3: stripped raw tag characters
+        cursor = end;
+      }
+
+      node.parentNode?.replaceChild(frag, node);
+    }
+
+    return { html: root.innerHTML, hasAnnotations: true };
+  } catch {
+    return { html: rawHtml, hasAnnotations: false };
+  }
+}
+
+/**
  * Extracts structured page paragraphs & sanitized rich HTML for the Teleprompter view.
  */
 export function extractNotesPagesForTeleprompter(
@@ -597,6 +734,7 @@ export function extractNotesPagesForTeleprompter(
   paragraphs: string[];
   contentHtml: string;
   hasDialogueHighlights: boolean;
+  hasTabAnnotations: boolean;
 }[] {
   const doc = parseNotesDocument(raw);
   return doc.pages
@@ -611,13 +749,15 @@ export function extractNotesPagesForTeleprompter(
       const sanitized = page.contentHtml
         ? sanitizeNotesHtml(page.contentHtml)
         : plainTextToHtml(text);
-      const highlighted = highlightDialogueBracesInHtml(sanitized);
+      const dialogueHighlighted = highlightDialogueBracesInHtml(sanitized);
+      const tabAnnotated = highlightTabAnnotationsInHtml(dialogueHighlighted.html);
       return {
         pageId: page.id,
         pageTitle: page.title,
         paragraphs,
-        contentHtml: highlighted.html,
-        hasDialogueHighlights: highlighted.hasHighlights,
+        contentHtml: tabAnnotated.html,
+        hasDialogueHighlights: dialogueHighlighted.hasHighlights,
+        hasTabAnnotations: tabAnnotated.hasAnnotations,
       };
     })
     .filter((p) => p.paragraphs.length > 0);
