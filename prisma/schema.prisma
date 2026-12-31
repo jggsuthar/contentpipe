@@ -185,6 +185,7 @@ model Script {
   canvas_drawings       String?      // Canvas drawing vector / stroke data
   media_attachments     String       @default("[]") // JSON array: [{ id, name, data_url, created_at }]
   comments              String       @default("[]") // JSON array: [{ id, sr_no, author_email, category, severity, body, is_resolved, created_at }]
+  whiteboard_deck_json  String?      // Optional imported Whiteboard v2/v3 .jsdeck.json payload
   created_at            DateTime     @default(now())
   updated_at            DateTime     @default(now()) @updatedAt
 

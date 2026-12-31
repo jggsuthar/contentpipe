@@ -19,6 +19,8 @@ import {
   Clock,
   Columns2,
   Rows2,
+  Upload,
+  Download,
 } from "lucide-react";
 import { ScriptLifecycleStatus } from "@/types/database";
 
@@ -63,6 +65,9 @@ interface ScriptHeaderProps {
   onRedo?: () => void;
   layoutOrientation?: "vertical" | "horizontal";
   onToggleLayout?: () => void;
+  onOpenImportDeck?: () => void;
+  hasWhiteboardDeck?: boolean;
+  onExportDeckJson?: () => void;
 }
 
 export function ScriptHeader({
@@ -91,6 +96,9 @@ export function ScriptHeader({
   onRedo,
   layoutOrientation = "vertical",
   onToggleLayout,
+  onOpenImportDeck,
+  hasWhiteboardDeck = false,
+  onExportDeckJson,
 }: ScriptHeaderProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [revisionModalOpen, setRevisionModalOpen] = useState(false);
@@ -356,6 +364,34 @@ export function ScriptHeader({
               </>
             )}
           </button>
+
+          {/* Import Whiteboard Deck JSON */}
+          {canEdit && onOpenImportDeck && (
+            <button
+              type="button"
+              onClick={onOpenImportDeck}
+              className="min-h-[38px] md:min-h-0 px-2.5 sm:px-3 py-1.5 rounded-xl md:rounded-md text-xs font-semibold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 flex items-center gap-1.5 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+              title="Import Whiteboard v2/v3 .jsdeck.json"
+              aria-label="Import Deck JSON"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Import Deck JSON</span>
+            </button>
+          )}
+
+          {/* Export Updated Whiteboard Deck JSON */}
+          {hasWhiteboardDeck && onExportDeckJson && (
+            <button
+              type="button"
+              onClick={onExportDeckJson}
+              className="min-h-[38px] md:min-h-0 px-2.5 sm:px-3 py-1.5 rounded-xl md:rounded-md text-xs font-semibold bg-muted/70 hover:bg-muted text-foreground border border-border flex items-center gap-1.5 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+              title="Export updated .jsdeck.json with current script dialogue"
+              aria-label="Export .jsdeck.json"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Export .jsdeck</span>
+            </button>
+          )}
 
           {/* Global Session Undo / Redo */}
           {canEdit && (onUndo || onRedo) && (

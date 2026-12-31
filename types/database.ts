@@ -126,6 +126,9 @@ export interface ScriptRowData {
   roll_type?: string; // e.g., "A-Roll", "B-Roll", "Screen Recording"
   description?: string;
   remarks?: string;
+  deck_slide_id?: string;
+  deck_slide_title?: string;
+  deck_slide_role?: "presentable" | "aroll-only";
   [custom_field: string]: unknown;
 }
 
@@ -299,6 +302,7 @@ export interface DbScript {
   canvas_drawings: string | null;
   media_attachments: ScriptMediaAttachment[]; // parsed from JSON
   comments: ScriptComment[]; // parsed from JSON
+  whiteboard_deck_json?: string | null;
   created_at: Date;
   updated_at?: Date;
 }

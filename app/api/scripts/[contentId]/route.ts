@@ -5,6 +5,7 @@ import prisma from "@/lib/prisma";
 import { isCreatorEmail } from "@/lib/constants/users";
 import { getRoleConfigForContentType } from "@/lib/permissions";
 import { getTeleprompterConfig } from "@/lib/teleprompter-config-db";
+import { getScriptDeckJson, saveScriptDeckJson } from "@/lib/whiteboard-deck-db";
 
 export const dynamic = "force-dynamic";
 
@@ -216,10 +217,11 @@ export async function GET(
       });
     }
 
-    // 4. Fetch feedback categories & teleprompter configuration in parallel
-    const [creatorSettings, teleprompterConfig] = await Promise.all([
+    // 4. Fetch feedback categories, teleprompter config, and deck JSON in parallel
+    const [creatorSettings, teleprompterConfig, whiteboardDeckJson] = await Promise.all([
       prisma.creatorSettings.findFirst(),
       getTeleprompterConfig(),
+      getScriptDeckJson(script.id),
     ]);
     let feedbackCategories = [
       "Pacing / Dead Air",
@@ -321,6 +323,7 @@ export async function GET(
         canvas_drawings: script.canvas_drawings || "",
         media_attachments: mediaAttachments,
         comments: comments,
+        whiteboard_deck_json: whiteboardDeckJson,
         updated_at: script.updated_at,
       },
       feedbackCategories,
@@ -398,7 +401,14 @@ export async function POST(
     }
 
     const body = await req.json();
-    const { columns_schema, rows_data, custom_notes, canvas_drawings, media_attachments } = body;
+    const {
+      columns_schema,
+      rows_data,
+      custom_notes,
+      canvas_drawings,
+      media_attachments,
+      whiteboard_deck_json,
+    } = body;
 
     // Filter out system columns from columns_schema
     const cleanColumns = Array.isArray(columns_schema)
@@ -427,6 +437,13 @@ export async function POST(
         media_attachments: media_attachments !== undefined ? JSON.stringify(media_attachments) : undefined,
       },
     });
+
+    if (whiteboard_deck_json !== undefined) {
+      await saveScriptDeckJson(
+        updated.id,
+        whiteboard_deck_json ? String(whiteboard_deck_json) : null
+      );
+    }
 
     return NextResponse.json({
       success: true,
