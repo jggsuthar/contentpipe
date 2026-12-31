@@ -16,31 +16,37 @@ import {
   ScanLine,
   SlidersHorizontal,
   RefreshCw,
-  List,
 } from "lucide-react";
-import { ScriptRowData, ScriptColumnSchema } from "@/types/database";
 import {
-  applyDynamicTagsToHtml,
+  ScriptRowData,
+  ScriptColumnSchema,
+  PrimaryScriptSource,
+} from "@/types/database";
+import {
   extractNotesPagesForTeleprompter,
   hasNotesContent,
-  plainTextToHtml,
 } from "@/lib/notes-utils";
+import {
+  buildWhiteboardTeleprompterPages,
+  hasWhiteboardJsonScript,
+} from "@/lib/whiteboard-json-utils";
 import {
   DEFAULT_TELEPROMPTER_CONFIG,
   TeleprompterConfig,
   buildTeleprompterTagCss,
   resolveTagStyleForSurface,
+  withDefaultSpokenBeatsFallback,
 } from "@/lib/teleprompter-config";
-import { WhiteboardDeckV3 } from "@/lib/whiteboard-deck-import";
 import { useTheme } from "@/components/providers/theme-provider";
 
 interface TeleprompterViewProps {
   rows: ScriptRowData[];
   columns?: ScriptColumnSchema[];
   notesText?: string;
+  whiteboardJson?: string;
+  primaryScriptSource?: PrimaryScriptSource;
   isNotesMainScript?: boolean;
   teleprompterConfig?: TeleprompterConfig;
-  whiteboardDeck?: WhiteboardDeckV3 | null;
   videoTitle: string;
   uniqueContentId: string | null;
   onRefreshScript?: () => Promise<void> | void;
@@ -53,9 +59,10 @@ export function TeleprompterView({
   rows,
   columns = [],
   notesText = "",
+  whiteboardJson = "",
+  primaryScriptSource,
   isNotesMainScript = false,
   teleprompterConfig = DEFAULT_TELEPROMPTER_CONFIG,
-  whiteboardDeck = null,
   videoTitle,
   uniqueContentId,
   onRefreshScript,
@@ -66,6 +73,10 @@ export function TeleprompterView({
   const scrollAccumRef = useRef<number>(0);
 
   const notesHasText = useMemo(() => hasNotesContent(notesText), [notesText]);
+  const wbHasScript = useMemo(
+    () => hasWhiteboardJsonScript(whiteboardJson),
+    [whiteboardJson]
+  );
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Surface color mode: defaults automatically to active app theme ("theme-dark" | "theme-bright"),
@@ -75,17 +86,42 @@ export function TeleprompterView({
     surfaceOverride !== null ? surfaceOverride === "dark" : theme === "theme-dark";
   const activeSurface: "dark" | "light" = isDarkSurface ? "dark" : "light";
 
+  const effectiveTeleprompterConfig = useMemo(
+    () => withDefaultSpokenBeatsFallback(teleprompterConfig),
+    [teleprompterConfig]
+  );
+
   const notesPages = useMemo(
-    () => extractNotesPagesForTeleprompter(notesText, teleprompterConfig, activeSurface),
-    [notesText, teleprompterConfig, activeSurface]
+    () =>
+      extractNotesPagesForTeleprompter(
+        notesText,
+        effectiveTeleprompterConfig,
+        activeSurface
+      ),
+    [notesText, effectiveTeleprompterConfig, activeSurface]
+  );
+
+  const whiteboardPages = useMemo(
+    () =>
+      buildWhiteboardTeleprompterPages(
+        whiteboardJson,
+        effectiveTeleprompterConfig,
+        activeSurface
+      ),
+    [whiteboardJson, effectiveTeleprompterConfig, activeSurface]
   );
 
   const teleprompterTagCss = useMemo(
-    () => buildTeleprompterTagCss(teleprompterConfig, activeSurface, ".cp-teleprompter-content"),
-    [teleprompterConfig, activeSurface]
+    () =>
+      buildTeleprompterTagCss(
+        effectiveTeleprompterConfig,
+        activeSurface,
+        ".cp-teleprompter-notes"
+      ),
+    [effectiveTeleprompterConfig, activeSurface]
   );
 
-  // Identify dynamic dialogue, roll & spoken cue columns
+  // Identify dynamic dialogue & roll columns
   const dialogueColId = useMemo(() => {
     if (!columns || columns.length === 0) return "col_dialogue";
     const exact = columns.find((c) => c.id === "col_dialogue" || c.id === "dialogue");
@@ -107,21 +143,9 @@ export function TeleprompterView({
     return byName?.id || "col_roll";
   }, [columns]);
 
-  const audioColId = useMemo(() => {
-    if (!columns || columns.length === 0) return "col_audio";
-    const exact = columns.find((c) => c.id === "col_audio" || c.id === "remarks");
-    if (exact) return exact.id;
-    const byName = columns.find((c) => {
-      const n = (c.name || "").toLowerCase();
-      if (n.includes("visual") || n.includes("b-roll")) return false;
-      return n.includes("audio") || n.includes("sfx") || n.includes("presenter") || n.includes("spoken cue");
-    });
-    return byName?.id || "col_audio";
-  }, [columns]);
-
   const renderedDialogueRows = useMemo(() => {
     return rows
-      .map((row, idx) => {
+      .map((row) => {
         let rawDialogue: unknown =
           row[dialogueColId] ?? row.col_dialogue ?? row.dialogue ?? "";
 
@@ -141,146 +165,123 @@ export function TeleprompterView({
         const rollText = String(rawRoll).trim();
         const rawCue = row.col_visual ?? row.description ?? "";
         const cueText = String(rawCue).trim();
-        const rawSpokenCues = row[audioColId] ?? row.col_audio ?? row.remarks ?? "";
-        const spokenCuesText = String(rawSpokenCues).trim();
 
-        const deckPage = whiteboardDeck?.pages?.find(
-          (p) => row.deck_slide_id && p.id === row.deck_slide_id
-        );
-        const slideTitle =
-          typeof row.deck_slide_title === "string" && row.deck_slide_title.trim()
-            ? row.deck_slide_title.trim()
-            : deckPage?.title || "";
-
-        let slideRole: "aroll-only" | "presentable" | null = null;
-        if (row.deck_slide_role === "aroll-only" || row.deck_slide_role === "presentable") {
-          slideRole = row.deck_slide_role;
-        } else if (deckPage?.slideRole) {
-          slideRole = deckPage.slideRole;
-        } else if (rollText.toLowerCase() === "a-roll") {
-          slideRole = "aroll-only";
-        } else if (rollText.toLowerCase() === "whiteboard") {
-          slideRole = "presentable";
-        }
-
-        const tagged = applyDynamicTagsToHtml(
-          plainTextToHtml(dialogueText),
-          teleprompterConfig,
-          "teleprompter",
-          activeSurface
-        );
-
-        return {
-          srNo: row.sr_no,
-          rowIndex: idx,
-          dialogueText,
-          taggedHtml: tagged.html,
-          matchedTagIds: tagged.matchedTagIds,
-          rollText,
-          cueText,
-          spokenCuesText,
-          slideTitle,
-          slideRole,
-        };
+        return { srNo: row.sr_no, dialogueText, rollText, cueText };
       })
       .filter(Boolean) as {
       srNo: number;
-      rowIndex: number;
       dialogueText: string;
-      taggedHtml: string;
-      matchedTagIds: string[];
       rollText: string;
       cueText: string;
-      spokenCuesText: string;
-      slideTitle: string;
-      slideRole: "aroll-only" | "presentable" | null;
     }[];
-  }, [
-    rows,
-    columns,
-    dialogueColId,
-    rollColId,
-    audioColId,
-    whiteboardDeck,
-    teleprompterConfig,
-    activeSurface,
-  ]);
+  }, [rows, columns, dialogueColId, rollColId]);
 
-  const defaultToNotes =
-    notesHasText && (isNotesMainScript || renderedDialogueRows.length === 0);
-
-  // View Source: Table vs Notes
-  const [viewSource, setViewSource] = useState<"table" | "notes">(
-    defaultToNotes ? "notes" : "table"
+  const hasSourceContent = useCallback(
+    (source: PrimaryScriptSource): boolean => {
+      if (source === "whiteboard_json") return wbHasScript;
+      if (source === "notes") return notesHasText;
+      return renderedDialogueRows.length > 0;
+    },
+    [wbHasScript, notesHasText, renderedDialogueRows.length]
   );
+
+  const preferredPrimary: PrimaryScriptSource =
+    primaryScriptSource ?? (isNotesMainScript ? "notes" : "table");
+
+  const resolveInitialSource = (): PrimaryScriptSource => {
+    if (
+      (preferredPrimary === "whiteboard_json" && wbHasScript) ||
+      (preferredPrimary === "notes" && notesHasText) ||
+      (preferredPrimary === "table" && renderedDialogueRows.length > 0)
+    ) {
+      return preferredPrimary;
+    }
+    if (wbHasScript) return "whiteboard_json";
+    if (notesHasText) return "notes";
+    return "table";
+  };
+
+  const initialSource = resolveInitialSource();
+
+  // View Source: Whiteboard JSON vs Notes vs Table
+  const [viewSource, setViewSource] = useState<PrimaryScriptSource>(initialSource);
+  const prevPrimaryRef = useRef<PrimaryScriptSource>(preferredPrimary);
 
   const activeLegendTags = useMemo(() => {
     const matchedIds = new Set<string>();
-    if (viewSource === "notes") {
+    if (viewSource === "whiteboard_json") {
+      for (const p of whiteboardPages) {
+        for (const id of p.matchedTagIds) matchedIds.add(id);
+      }
+    } else if (viewSource === "notes") {
       for (const p of notesPages) {
         for (const id of p.matchedTagIds) matchedIds.add(id);
       }
-    } else {
-      for (const r of renderedDialogueRows) {
-        for (const id of r.matchedTagIds) matchedIds.add(id);
-      }
     }
-    return teleprompterConfig.tags.filter((t) => t.enabled && matchedIds.has(t.id));
-  }, [viewSource, notesPages, renderedDialogueRows, teleprompterConfig.tags]);
+    return effectiveTeleprompterConfig.tags.filter(
+      (t) => t.enabled && matchedIds.has(t.id)
+    );
+  }, [
+    viewSource,
+    whiteboardPages,
+    notesPages,
+    effectiveTeleprompterConfig.tags,
+  ]);
 
-  const jumpTargets = useMemo(() => {
-    if (viewSource === "table") {
-      return renderedDialogueRows.map((row, idx) => ({
-        idx,
-        label: row.slideTitle
-          ? `Slide ${row.srNo} — ${row.slideTitle}`
-          : `Line #${row.srNo}`,
-        role: row.slideRole,
-      }));
+  const sourceTabs = useMemo(() => {
+    const tabs: { id: PrimaryScriptSource; label: string }[] = [];
+    if (wbHasScript || viewSource === "whiteboard_json") {
+      tabs.push({ id: "whiteboard_json", label: "WB JSON" });
     }
-
-    const targets: {
-      idx: number;
-      label: string;
-      role: "aroll-only" | "presentable" | null;
-    }[] = [];
-    let headingIdx = 0;
-    for (const page of notesPages) {
-      const headingRegex = /<h2[^>]*>([\s\S]*?)<\/h2>/gi;
-      let match: RegExpExecArray | null;
-      while ((match = headingRegex.exec(page.contentHtml)) !== null) {
-        const plain = match[1]
-          .replace(/<[^>]+>/g, "")
-          .replace(/&amp;/g, "&")
-          .replace(/&lt;/g, "<")
-          .replace(/&gt;/g, ">")
-          .replace(/&quot;/g, '"')
-          .replace(/&#39;/g, "'")
-          .replace(/\s+/g, " ")
-          .trim();
-        if (!plain) continue;
-        const lower = plain.toLowerCase();
-        const role: "aroll-only" | "presentable" | null = lower.includes("a-roll")
-          ? "aroll-only"
-          : lower.includes("visual") || lower.includes("whiteboard")
-          ? "presentable"
-          : whiteboardDeck?.pages?.[headingIdx]?.slideRole || null;
-        targets.push({ idx: headingIdx, label: plain, role });
-        headingIdx++;
-      }
+    if (notesHasText || viewSource === "notes") {
+      tabs.push({ id: "notes", label: "Notes" });
     }
-    return targets;
-  }, [viewSource, renderedDialogueRows, notesPages, whiteboardDeck]);
+    if (
+      renderedDialogueRows.length > 0 ||
+      viewSource === "table" ||
+      wbHasScript ||
+      notesHasText
+    ) {
+      tabs.push({ id: "table", label: "Table" });
+    }
+    return tabs;
+  }, [wbHasScript, notesHasText, renderedDialogueRows.length, viewSource]);
 
-  // If the active source is empty after a live refresh while the other source has script text, switch cleanly
+  const showSourceSwitcher = sourceTabs.length > 1 || wbHasScript;
+
+  const handleSelectSource = (source: PrimaryScriptSource) => {
+    setViewSource(source);
+    if (source === "whiteboard_json" || source === "notes") {
+      setTextAlign("left");
+    }
+  };
+
+  // Switch cleanly when primaryScriptSource updates remotely during a focus refresh
   useEffect(() => {
-    if (viewSource === "table" && renderedDialogueRows.length === 0 && notesHasText) {
+    if (prevPrimaryRef.current !== preferredPrimary) {
+      prevPrimaryRef.current = preferredPrimary;
+      if (hasSourceContent(preferredPrimary)) {
+        setViewSource(preferredPrimary);
+        if (preferredPrimary === "whiteboard_json" || preferredPrimary === "notes") {
+          setTextAlign("left");
+        }
+      }
+    }
+  }, [preferredPrimary, hasSourceContent]);
+
+  // If the active source is empty after a live refresh while another source has script text, fall back cleanly
+  useEffect(() => {
+    if (hasSourceContent(viewSource)) return;
+    if (wbHasScript) {
+      setViewSource("whiteboard_json");
+      setTextAlign("left");
+    } else if (notesHasText) {
       setViewSource("notes");
       setTextAlign("left");
-    } else if (viewSource === "notes" && !notesHasText && renderedDialogueRows.length > 0) {
+    } else if (renderedDialogueRows.length > 0) {
       setViewSource("table");
     }
-  }, [viewSource, renderedDialogueRows.length, notesHasText]);
+  }, [viewSource, hasSourceContent, wbHasScript, notesHasText, renderedDialogueRows.length]);
 
   const handleManualRefresh = useCallback(async () => {
     if (!onRefreshScript || isRefreshing) return;
@@ -318,18 +319,15 @@ export function TeleprompterView({
   const [lineHeight, setLineHeight] = useState(1.7);
   const [isMirrored, setIsMirrored] = useState(false);
   const [textAlign, setTextAlign] = useState<"left" | "center">(
-    defaultToNotes ? "left" : "center"
+    initialSource === "whiteboard_json" || initialSource === "notes"
+      ? "left"
+      : "center"
   );
   const [readerWidth, setReaderWidth] = useState<PrompterWidth>("medium");
   const [showGuide, setShowGuide] = useState(true);
   const [hudHidden, setHudHidden] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
-  const [slideJumpOpen, setSlideJumpOpen] = useState(false);
   const [scrollProgress, setScrollProgress] = useState(0);
-
-  useEffect(() => {
-    setSlideJumpOpen(false);
-  }, [viewSource, hudHidden]);
 
   const syncProgress = useCallback(() => {
     const el = containerRef.current;
@@ -337,32 +335,6 @@ export function TeleprompterView({
     const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
     setScrollProgress(Math.min(100, Math.max(0, Math.round((el.scrollTop / maxScroll) * 100))));
   }, []);
-
-  const handleJumpToSlide = useCallback((idx: number) => {
-    setSlideJumpOpen(false);
-    const container = containerRef.current;
-    if (!container) return;
-
-    const targetEl =
-      viewSource === "table"
-        ? container.querySelector<HTMLElement>(`[data-tp-slide-idx="${idx}"]`)
-        : container.querySelectorAll<HTMLElement>(".cp-teleprompter-content h2")[idx];
-
-    if (!targetEl) return;
-
-    const elRect = targetEl.getBoundingClientRect();
-    const containerRect = container.getBoundingClientRect();
-    const targetTop = Math.max(
-      0,
-      Math.round(
-        elRect.top - containerRect.top + container.scrollTop - container.clientHeight * 0.24
-      )
-    );
-
-    scrollAccumRef.current = targetTop;
-    container.scrollTo({ top: targetTop, behavior: "smooth" });
-    setTimeout(syncProgress, 250);
-  }, [viewSource, syncProgress]);
 
   // Notify global AppHeader when teleprompter overlay is active so mobile bottom nav hides
   useEffect(() => {
@@ -552,19 +524,6 @@ export function TeleprompterView({
             </span>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {jumpTargets.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => setSlideJumpOpen((o) => !o)}
-                  className={`min-h-[36px] min-w-[36px] p-1.5 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
-                    slideJumpOpen ? palette.btnActive : palette.btn
-                  }`}
-                  title="Jump to slide"
-                  aria-label="Jump to slide"
-                >
-                  <List className="w-3.5 h-3.5" />
-                </button>
-              )}
               {onRefreshScript && (
                 <button
                   type="button"
@@ -577,29 +536,20 @@ export function TeleprompterView({
                   <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
                 </button>
               )}
-              {notesHasText && (
+              {showSourceSwitcher && (
                 <div className={`flex items-center p-0.5 rounded-xl border ${palette.pillTrack}`}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setViewSource("notes");
-                      setTextAlign("left");
-                    }}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-semibold transition-all cursor-pointer ${
-                      viewSource === "notes" ? palette.btnActive : palette.muted
-                    }`}
-                  >
-                    Notes
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewSource("table")}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-semibold transition-all cursor-pointer ${
-                      viewSource === "table" ? palette.btnActive : palette.muted
-                    }`}
-                  >
-                    Table
-                  </button>
+                  {sourceTabs.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => handleSelectSource(tab.id)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        viewSource === tab.id ? palette.btnActive : palette.muted
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
               )}
 
@@ -617,34 +567,6 @@ export function TeleprompterView({
               </button>
             </div>
           </div>
-
-          {slideJumpOpen && jumpTargets.length > 1 && (
-            <div
-              className={`mt-1.5 rounded-2xl border p-2 max-h-60 overflow-y-auto backdrop-blur-xl shadow-2xl space-y-1 ${palette.hud}`}
-            >
-              {jumpTargets.map((target) => (
-                <button
-                  key={`${target.idx}-${target.label}`}
-                  type="button"
-                  onClick={() => handleJumpToSlide(target.idx)}
-                  className={`w-full px-2.5 py-2 rounded-xl text-left text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${palette.btn}`}
-                >
-                  <span className="truncate font-semibold">{target.label}</span>
-                  {target.role && (
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
-                        target.role === "aroll-only"
-                          ? "bg-amber-500/20 text-amber-400"
-                          : "bg-emerald-500/20 text-emerald-400"
-                      }`}
-                    >
-                      {target.role === "aroll-only" ? "A-Roll" : "Visual"}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       )}
 
@@ -699,50 +621,6 @@ export function TeleprompterView({
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
                 </button>
-              )}
-
-              {jumpTargets.length > 1 && (
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setSlideJumpOpen((o) => !o)}
-                    className={`px-2.5 py-1.5 rounded-xl border font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      slideJumpOpen ? palette.btnActive : palette.btn
-                    }`}
-                    title="Jump directly to a slide"
-                  >
-                    <List className="w-3.5 h-3.5" />
-                    <span>Slides ({jumpTargets.length})</span>
-                  </button>
-
-                  {slideJumpOpen && (
-                    <div
-                      className={`absolute left-0 mt-2 w-72 max-h-80 overflow-y-auto rounded-2xl border p-2 backdrop-blur-xl shadow-2xl z-40 space-y-1 ${palette.hud}`}
-                    >
-                      {jumpTargets.map((target) => (
-                        <button
-                          key={`${target.idx}-${target.label}`}
-                          type="button"
-                          onClick={() => handleJumpToSlide(target.idx)}
-                          className={`w-full px-2.5 py-1.5 rounded-xl text-left text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${palette.btn}`}
-                        >
-                          <span className="truncate font-semibold">{target.label}</span>
-                          {target.role && (
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
-                                target.role === "aroll-only"
-                                  ? "bg-amber-500/20 text-amber-400"
-                                  : "bg-emerald-500/20 text-emerald-400"
-                              }`}
-                            >
-                              {target.role === "aroll-only" ? "A-Roll" : "Visual"}
-                            </span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
               )}
 
               <button
@@ -877,30 +755,21 @@ export function TeleprompterView({
                 <EyeOff className="w-3.5 h-3.5" />
               </button>
 
-              {/* Source Switcher: Notes vs Table */}
-              {notesHasText && (
+              {/* Source Switcher: WB JSON / Notes / Table */}
+              {showSourceSwitcher && (
                 <div className={`flex items-center gap-0.5 p-0.5 rounded-xl border ${palette.pillTrack}`}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setViewSource("notes");
-                      setTextAlign("left");
-                    }}
-                    className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold transition-all cursor-pointer ${
-                      viewSource === "notes" ? palette.btnActive : palette.muted
-                    }`}
-                  >
-                    Notes
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewSource("table")}
-                    className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold transition-all cursor-pointer ${
-                      viewSource === "table" ? palette.btnActive : palette.muted
-                    }`}
-                  >
-                    Table
-                  </button>
+                  {sourceTabs.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => handleSelectSource(tab.id)}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        viewSource === tab.id ? palette.btnActive : palette.muted
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -940,161 +809,201 @@ export function TeleprompterView({
               lineHeight,
             }}
           >
-            {teleprompterTagCss && <style>{teleprompterTagCss}</style>}
-            {activeLegendTags.length > 0 && (
-              <div
-                className={`mb-4 px-4 flex flex-wrap items-center gap-2.5 text-[11px] font-mono select-none ${palette.muted}`}
-              >
-                {activeLegendTags.map((tag) => {
-                  const st = resolveTagStyleForSurface(tag, activeSurface);
-                  return (
-                    <span
-                      key={tag.id}
-                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-semibold"
-                      style={{
-                        backgroundColor: st.badgeBgColor,
-                        color: st.badgeTextColor,
-                      }}
+            {viewSource === "whiteboard_json" ? (
+              whiteboardPages.length === 0 ? (
+                <div className={`italic py-16 text-xl text-center ${palette.muted}`}>
+                  No spoken script text found in Whiteboard JSON.
+                </div>
+              ) : (
+                <>
+                  {teleprompterTagCss && <style>{teleprompterTagCss}</style>}
+                  {activeLegendTags.length > 0 && (
+                    <div
+                      className={`mb-4 px-4 flex flex-wrap items-center gap-2.5 text-[11px] font-mono select-none ${palette.muted}`}
                     >
-                      <span>{tag.name}</span>
-                    </span>
-                  );
-                })}
-                {teleprompterConfig.dimUnwrappedText && (
-                  <span>vs. Script Meta / Cues</span>
-                )}
-              </div>
-            )}
+                      {activeLegendTags.map((tag) => {
+                        const st = resolveTagStyleForSurface(tag, activeSurface);
+                        return (
+                          <span
+                            key={tag.id}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-semibold"
+                            style={{
+                              backgroundColor: st.badgeBgColor,
+                              color: st.badgeTextColor,
+                            }}
+                          >
+                            <span>{tag.name}</span>
+                          </span>
+                        );
+                      })}
+                      {effectiveTeleprompterConfig.dimUnwrappedText && (
+                        <span>vs. Script Meta / Cues</span>
+                      )}
+                    </div>
+                  )}
+                  {whiteboardPages.map((page) => {
+                    const shouldDimUnwrapped =
+                      effectiveTeleprompterConfig.dimUnwrappedText &&
+                      page.matchedTagIds.length > 0;
+                    const unwrappedStyle: React.CSSProperties | undefined =
+                      shouldDimUnwrapped
+                        ? {
+                            color: isDarkSurface
+                              ? `rgba(248, 250, 252, ${
+                                  effectiveTeleprompterConfig.unwrappedOpacity / 100
+                                })`
+                              : `rgba(15, 23, 42, ${
+                                  effectiveTeleprompterConfig.unwrappedOpacity / 100
+                                })`,
+                          }
+                        : undefined;
+                    const isAroll = page.slideRole === "aroll-only";
 
-            {viewSource === "notes" ? (
+                    return (
+                      <div
+                        key={`${page.pageId}-${page.slideNumber}`}
+                        className={`py-6 border-b rounded-2xl px-4 transition-colors ${palette.divider} ${palette.cardHover}`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2 mb-3 select-none">
+                          <span
+                            className={`text-[11px] font-mono uppercase tracking-widest ${palette.accent}`}
+                          >
+                            Slide {page.slideNumber} · {page.title}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase tracking-wider border ${
+                              isAroll
+                                ? isDarkSurface
+                                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-400/35"
+                                  : "bg-emerald-100 text-emerald-800 border-emerald-300"
+                                : isDarkSurface
+                                ? "bg-indigo-500/15 text-indigo-300 border-indigo-400/35"
+                                : "bg-indigo-100 text-indigo-800 border-indigo-300"
+                            }`}
+                          >
+                            {isAroll ? "A-ROLL" : "VISUAL"}
+                          </span>
+                        </div>
+                        <div
+                          style={unwrappedStyle}
+                          className={`cp-teleprompter-notes tracking-wide antialiased break-words space-y-4 ${
+                            shouldDimUnwrapped ? "font-normal" : "font-medium"
+                          } [&_h1]:text-[1.4em] [&_h1]:font-extrabold [&_h1]:leading-tight [&_h2]:text-[1.22em] [&_h2]:font-bold [&_h2]:leading-tight [&_h3]:text-[1.1em] [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-8 [&_ol]:list-decimal [&_ol]:pl-8 [&_li]:my-1.5 [&_blockquote]:border-l-4 [&_blockquote]:pl-4 [&_blockquote]:italic [&_blockquote]:opacity-85 ${
+                            textAlign === "center"
+                              ? "[&_ul]:inline-block [&_ul]:text-left [&_ol]:inline-block [&_ol]:text-left"
+                              : ""
+                          }`}
+                          dangerouslySetInnerHTML={{ __html: page.contentHtml }}
+                        />
+                      </div>
+                    );
+                  })}
+                </>
+              )
+            ) : viewSource === "notes" ? (
               notesPages.length === 0 ? (
                 <div className={`italic py-16 text-xl text-center ${palette.muted}`}>
                   No script text found in Notes.
                 </div>
               ) : (
-                notesPages.map((page) => {
-                  const shouldDimUnwrapped =
-                    teleprompterConfig.dimUnwrappedText && page.matchedTagIds.length > 0;
-                  const unwrappedStyle: React.CSSProperties | undefined = shouldDimUnwrapped
-                    ? {
-                        color: isDarkSurface
-                          ? `rgba(248, 250, 252, ${teleprompterConfig.unwrappedOpacity / 100})`
-                          : `rgba(15, 23, 42, ${teleprompterConfig.unwrappedOpacity / 100})`,
-                      }
-                    : undefined;
-
-                  return (
+                <>
+                  {teleprompterTagCss && <style>{teleprompterTagCss}</style>}
+                  {activeLegendTags.length > 0 && (
                     <div
-                      key={page.pageId}
-                      className={`py-6 border-b rounded-2xl px-4 transition-colors ${palette.divider} ${palette.cardHover}`}
+                      className={`mb-4 px-4 flex flex-wrap items-center gap-2.5 text-[11px] font-mono select-none ${palette.muted}`}
                     >
-                      {notesPages.length > 1 && (
-                        <div
-                          className={`text-[11px] font-mono uppercase tracking-widest mb-3 select-none ${palette.accent}`}
-                        >
-                          {page.pageTitle}
-                        </div>
+                      {activeLegendTags.map((tag) => {
+                        const st = resolveTagStyleForSurface(tag, activeSurface);
+                        return (
+                          <span
+                            key={tag.id}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-semibold"
+                            style={{
+                              backgroundColor: st.badgeBgColor,
+                              color: st.badgeTextColor,
+                            }}
+                          >
+                            <span>{tag.name}</span>
+                          </span>
+                        );
+                      })}
+                      {effectiveTeleprompterConfig.dimUnwrappedText && (
+                        <span>vs. Script Meta / Cues</span>
                       )}
-                      <div
-                        style={unwrappedStyle}
-                        className={`cp-teleprompter-content tracking-wide antialiased break-words space-y-4 ${
-                          shouldDimUnwrapped ? "font-normal" : "font-medium"
-                        } [&_h1]:text-[1.4em] [&_h1]:font-extrabold [&_h1]:leading-tight [&_h2]:mt-8 [&_h2:first-child]:mt-0 [&_h2]:mb-2 [&_h2]:px-3.5 [&_h2]:py-2 [&_h2]:rounded-xl [&_h2]:border-l-4 [&_h2]:text-[1.08em] [&_h2]:font-extrabold [&_h2]:tracking-normal [&_h2]:leading-snug ${
-                          isDarkSurface
-                            ? "[&_h2]:bg-white/[0.06] [&_h2]:border-emerald-400 [&_h2]:text-emerald-300 [&_blockquote]:bg-white/[0.04] [&_blockquote]:border-sky-400/60"
-                            : "[&_h2]:bg-indigo-50 [&_h2]:border-indigo-600 [&_h2]:text-indigo-900 [&_blockquote]:bg-slate-100 [&_blockquote]:border-indigo-400/70"
-                        } [&_h3]:text-[1.05em] [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-8 [&_ol]:list-decimal [&_ol]:pl-8 [&_li]:my-1.5 [&_blockquote]:border-l-4 [&_blockquote]:rounded-r-xl [&_blockquote]:pl-4 [&_blockquote]:pr-3 [&_blockquote]:py-2 [&_blockquote]:text-[0.68em] [&_blockquote]:leading-relaxed [&_blockquote]:font-mono [&_blockquote]:italic [&_blockquote]:opacity-90 ${
-                          textAlign === "center"
-                            ? "[&_ul]:inline-block [&_ul]:text-left [&_ol]:inline-block [&_ol]:text-left"
-                            : ""
-                        }`}
-                        dangerouslySetInnerHTML={{ __html: page.contentHtml }}
-                      />
                     </div>
-                  );
-                })
+                  )}
+                  {notesPages.map((page) => {
+                    const shouldDimUnwrapped =
+                      effectiveTeleprompterConfig.dimUnwrappedText &&
+                      page.matchedTagIds.length > 0;
+                    const unwrappedStyle: React.CSSProperties | undefined =
+                      shouldDimUnwrapped
+                        ? {
+                            color: isDarkSurface
+                              ? `rgba(248, 250, 252, ${
+                                  effectiveTeleprompterConfig.unwrappedOpacity / 100
+                                })`
+                              : `rgba(15, 23, 42, ${
+                                  effectiveTeleprompterConfig.unwrappedOpacity / 100
+                                })`,
+                          }
+                        : undefined;
+
+                    return (
+                      <div
+                        key={page.pageId}
+                        className={`py-6 border-b rounded-2xl px-4 transition-colors ${palette.divider} ${palette.cardHover}`}
+                      >
+                        {notesPages.length > 1 && (
+                          <div
+                            className={`text-[11px] font-mono uppercase tracking-widest mb-3 select-none ${palette.accent}`}
+                          >
+                            {page.pageTitle}
+                          </div>
+                        )}
+                        <div
+                          style={unwrappedStyle}
+                          className={`cp-teleprompter-notes tracking-wide antialiased break-words space-y-4 ${
+                            shouldDimUnwrapped ? "font-normal" : "font-medium"
+                          } [&_h1]:text-[1.4em] [&_h1]:font-extrabold [&_h1]:leading-tight [&_h2]:text-[1.22em] [&_h2]:font-bold [&_h2]:leading-tight [&_h3]:text-[1.1em] [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-8 [&_ol]:list-decimal [&_ol]:pl-8 [&_li]:my-1.5 [&_blockquote]:border-l-4 [&_blockquote]:pl-4 [&_blockquote]:italic [&_blockquote]:opacity-85 ${
+                            textAlign === "center"
+                              ? "[&_ul]:inline-block [&_ul]:text-left [&_ol]:inline-block [&_ol]:text-left"
+                              : ""
+                          }`}
+                          dangerouslySetInnerHTML={{ __html: page.contentHtml }}
+                        />
+                      </div>
+                    );
+                  })}
+                </>
               )
             ) : renderedDialogueRows.length === 0 ? (
               <div className={`italic py-16 text-xl text-center ${palette.muted}`}>
                 No dialogue lines found in Script Table.
               </div>
             ) : (
-              <div className="cp-teleprompter-content">
-                {renderedDialogueRows.map((row, idx) => {
-                  const shouldDimUnwrapped =
-                    teleprompterConfig.dimUnwrappedText && row.matchedTagIds.length > 0;
-                  const unwrappedStyle: React.CSSProperties | undefined = shouldDimUnwrapped
-                    ? {
-                        color: isDarkSurface
-                          ? `rgba(248, 250, 252, ${teleprompterConfig.unwrappedOpacity / 100})`
-                          : `rgba(15, 23, 42, ${teleprompterConfig.unwrappedOpacity / 100})`,
-                      }
-                    : undefined;
+              renderedDialogueRows.map((row) => (
+                <div
+                  key={row.srNo}
+                  className={`py-6 border-b rounded-2xl px-4 transition-colors ${palette.divider} ${palette.cardHover}`}
+                >
+                  <div
+                    className={`text-[11px] font-mono uppercase tracking-widest mb-2 select-none ${palette.accent}`}
+                  >
+                    Line #{row.srNo} {row.rollText ? `• [${row.rollText}]` : ""}
+                  </div>
 
-                  return (
-                    <div
-                      key={`${row.srNo}-${idx}`}
-                      data-tp-slide-idx={idx}
-                      className={`py-6 border-b rounded-2xl px-4 transition-colors ${palette.divider} ${palette.cardHover}`}
-                    >
-                      <div className="flex flex-wrap items-center gap-2 mb-3 select-none font-mono">
-                        <span className={`text-[11px] uppercase tracking-widest ${palette.accent}`}>
-                          {row.slideTitle ? `Slide ${row.srNo}` : `Line #${row.srNo}`}
-                        </span>
+                  <p className="font-medium tracking-wide antialiased whitespace-pre-wrap">
+                    {row.dialogueText}
+                  </p>
 
-                        {row.slideRole === "aroll-only" ? (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/30">
-                            A-Roll
-                          </span>
-                        ) : row.slideRole === "presentable" ? (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                            Whiteboard / Visual
-                          </span>
-                        ) : row.rollText ? (
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${palette.pillTrack} ${palette.muted}`}
-                          >
-                            {row.rollText}
-                          </span>
-                        ) : null}
-
-                        {row.slideTitle && (
-                          <span className="text-xs font-semibold opacity-90 truncate max-w-full">
-                            {row.slideTitle}
-                          </span>
-                        )}
-                      </div>
-
-                      <div
-                        style={unwrappedStyle}
-                        className={`tracking-wide antialiased break-words ${
-                          shouldDimUnwrapped ? "font-normal" : "font-medium"
-                        }`}
-                        dangerouslySetInnerHTML={{ __html: row.taggedHtml }}
-                      />
-
-                      {row.spokenCuesText && (
-                        <p
-                          className={`text-xs font-mono mt-3 px-3 py-1.5 rounded-lg border-l-2 ${
-                            isDarkSurface
-                              ? "bg-white/[0.04] border-sky-400/60 text-sky-300/90"
-                              : "bg-sky-50 border-sky-500/70 text-sky-900"
-                          }`}
-                        >
-                          <strong className="uppercase tracking-wider mr-1.5">Cues:</strong>
-                          {row.spokenCuesText}
-                        </p>
-                      )}
-
-                      {row.cueText && (
-                        <p className={`text-xs font-mono italic mt-2 whitespace-pre-line ${palette.cueText}`}>
-                          Action / Cue: {row.cueText}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                  {row.cueText && (
+                    <p className={`text-sm font-mono italic mt-2.5 ${palette.cueText}`}>
+                      Action / Cue: {row.cueText}
+                    </p>
+                  )}
+                </div>
+              ))
             )}
 
             <div

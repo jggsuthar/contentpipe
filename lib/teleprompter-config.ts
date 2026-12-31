@@ -72,11 +72,54 @@ export const DEFAULT_TAG_STYLE_DARK: TeleprompterTagStyle = {
   badgeTextColor: "#020617",
 };
 
+export const DEFAULT_SPOKEN_BEATS_TAG: TeleprompterTagDefinition = {
+  id: "tag_spoken_beats",
+  name: "Spoken Beats",
+  startTag: "{{",
+  endTag: "}}",
+  caseSensitive: false,
+  enabled: true,
+  darkStyle: {
+    fontColor: "#fef3c7",
+    highlightColor: "#f59e0b",
+    highlightOpacity: 24,
+    borderStyle: "solid",
+    borderColor: "#fbbf24",
+    bold: true,
+    italic: false,
+    underline: false,
+    strikethrough: false,
+    uppercase: false,
+    fontScale: 1,
+    showBadge: true,
+    badgeBgColor: "#f59e0b",
+    badgeTextColor: "#020617",
+  },
+  useLightOverride: true,
+  lightStyle: {
+    fontColor: "#78350f",
+    highlightColor: "#fde68a",
+    highlightOpacity: 55,
+    borderStyle: "solid",
+    borderColor: "#d97706",
+    bold: true,
+    italic: false,
+    underline: false,
+    strikethrough: false,
+    uppercase: false,
+    fontScale: 1,
+    showBadge: true,
+    badgeBgColor: "#d97706",
+    badgeTextColor: "#ffffff",
+  },
+};
+
 export const DEFAULT_TELEPROMPTER_CONFIG: TeleprompterConfig = {
   version: 1,
   dimUnwrappedText: true,
   unwrappedOpacity: 58,
   tags: [
+    DEFAULT_SPOKEN_BEATS_TAG,
     {
       id: "tag_spoken_dialogue",
       name: "Spoken Dialogue",
@@ -164,47 +207,6 @@ export const DEFAULT_TELEPROMPTER_CONFIG: TeleprompterConfig = {
         badgeTextColor: "#ffffff",
       },
     },
-    {
-      id: "tag_bullet_beats",
-      name: "Bullet Beats",
-      startTag: "{{",
-      endTag: "}}",
-      caseSensitive: false,
-      enabled: true,
-      darkStyle: {
-        fontColor: "#fef3c7",
-        highlightColor: "#f59e0b",
-        highlightOpacity: 20,
-        borderStyle: "solid",
-        borderColor: "#f59e0b",
-        bold: true,
-        italic: false,
-        underline: false,
-        strikethrough: false,
-        uppercase: false,
-        fontScale: 1,
-        showBadge: true,
-        badgeBgColor: "#f59e0b",
-        badgeTextColor: "#020617",
-      },
-      useLightOverride: true,
-      lightStyle: {
-        fontColor: "#78350f",
-        highlightColor: "#fde68a",
-        highlightOpacity: 55,
-        borderStyle: "solid",
-        borderColor: "#d97706",
-        bold: true,
-        italic: false,
-        underline: false,
-        strikethrough: false,
-        uppercase: false,
-        fontScale: 1,
-        showBadge: true,
-        badgeBgColor: "#d97706",
-        badgeTextColor: "#ffffff",
-      },
-    },
   ],
 };
 
@@ -222,6 +224,23 @@ function clampNum(val: unknown, min: number, max: number, fallback: number): num
   const n = typeof val === "number" ? val : Number(val);
   if (Number.isNaN(n)) return fallback;
   return Math.min(max, Math.max(min, n));
+}
+
+export function withDefaultSpokenBeatsFallback(
+  config: TeleprompterConfig
+): TeleprompterConfig {
+  const hasDoubleBraceTag = (config.tags || []).some(
+    (t) =>
+      (t.startTag === "{{" && t.endTag === "}}") ||
+      (t.aliases || []).some((a) => a.startTag === "{{" && a.endTag === "}}")
+  );
+  if (hasDoubleBraceTag) {
+    return config;
+  }
+  return {
+    ...config,
+    tags: [...(config.tags || []), DEFAULT_SPOKEN_BEATS_TAG],
+  };
 }
 
 export function normalizeTagStyle(

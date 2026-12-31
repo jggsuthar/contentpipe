@@ -126,9 +126,6 @@ export interface ScriptRowData {
   roll_type?: string; // e.g., "A-Roll", "B-Roll", "Screen Recording"
   description?: string;
   remarks?: string;
-  deck_slide_id?: string;
-  deck_slide_title?: string;
-  deck_slide_role?: "presentable" | "aroll-only";
   [custom_field: string]: unknown;
 }
 
@@ -292,6 +289,45 @@ export interface ScriptComment {
 
 export type ScriptLifecycleStatus = "pending" | "submitted" | "revision_requested" | "done";
 
+export type PrimaryScriptSource = "table" | "notes" | "whiteboard_json";
+
+export type WhiteboardSlideRole = "presentable" | "aroll-only";
+
+export interface WhiteboardSlideScriptItem {
+  index: number;
+  id: string;
+  title: string;
+  slideRole: WhiteboardSlideRole;
+  scriptText: string;
+}
+
+export interface ParsedWhiteboardDeck {
+  id: string;
+  contentId: string;
+  name: string;
+  schemaVersion: number | null;
+  slides: WhiteboardSlideScriptItem[];
+  presentableCount: number;
+  arollCount: number;
+  totalWords: number;
+}
+
+export type WhiteboardParseResult =
+  | {
+      ok: true;
+      deck: ParsedWhiteboardDeck;
+      contentId: string;
+      name: string;
+      slides: WhiteboardSlideScriptItem[];
+      presentableCount: number;
+      arollCount: number;
+      totalWords: number;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
 export interface DbScript {
   id: string;
   content_item_id: string;
@@ -300,9 +336,10 @@ export interface DbScript {
   rows_data: ScriptRowData[]; // parsed from JSON
   custom_notes: string | null;
   canvas_drawings: string | null;
+  whiteboard_json?: string | null;
+  primary_script_source?: PrimaryScriptSource;
   media_attachments: ScriptMediaAttachment[]; // parsed from JSON
   comments: ScriptComment[]; // parsed from JSON
-  whiteboard_deck_json?: string | null;
   created_at: Date;
   updated_at?: Date;
 }

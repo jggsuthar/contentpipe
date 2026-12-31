@@ -5,6 +5,7 @@ import prisma from "@/lib/prisma";
 import { isCreatorEmail } from "@/lib/constants/users";
 import { getRoleConfigForContentType } from "@/lib/permissions";
 import { syncTaskAutomation } from "@/lib/task-automation";
+import { ensureScriptWhiteboardColumns } from "@/lib/script-whiteboard-db";
 
 export async function POST(
   req: NextRequest,
@@ -16,6 +17,7 @@ export async function POST(
   }
 
   try {
+    await ensureScriptWhiteboardColumns();
     const { contentId } = await params;
     const userEmail = session.user.email.toLowerCase().trim();
     const isCreator = isCreatorEmail(userEmail) || session.user.role === "creator";

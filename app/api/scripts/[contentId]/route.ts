@@ -5,7 +5,21 @@ import prisma from "@/lib/prisma";
 import { isCreatorEmail } from "@/lib/constants/users";
 import { getRoleConfigForContentType } from "@/lib/permissions";
 import { getTeleprompterConfig } from "@/lib/teleprompter-config-db";
-import { getScriptDeckJson, saveScriptDeckJson } from "@/lib/whiteboard-deck-db";
+import { ensureScriptWhiteboardColumns } from "@/lib/script-whiteboard-db";
+import { PrimaryScriptSource } from "@/types/database";
+
+const VALID_PRIMARY_SOURCES: PrimaryScriptSource[] = [
+  "table",
+  "notes",
+  "whiteboard_json",
+];
+
+function normalizePrimaryScriptSource(val: unknown): PrimaryScriptSource {
+  return typeof val === "string" &&
+    VALID_PRIMARY_SOURCES.includes(val as PrimaryScriptSource)
+    ? (val as PrimaryScriptSource)
+    : "table";
+}
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +49,7 @@ export async function GET(
   }
 
   try {
+    await ensureScriptWhiteboardColumns();
     const { contentId } = await params;
     const userEmail = session.user.email.toLowerCase().trim();
     const isCreator = isCreatorEmail(userEmail) || session.user.role === "creator";
@@ -211,17 +226,18 @@ export async function GET(
           rows_data: "[]",
           custom_notes: "",
           canvas_drawings: "",
+          whiteboard_json: "",
+          primary_script_source: "table",
           media_attachments: "[]",
           comments: "[]",
         },
       });
     }
 
-    // 4. Fetch feedback categories, teleprompter config, and deck JSON in parallel
-    const [creatorSettings, teleprompterConfig, whiteboardDeckJson] = await Promise.all([
+    // 4. Fetch feedback categories & teleprompter configuration in parallel
+    const [creatorSettings, teleprompterConfig] = await Promise.all([
       prisma.creatorSettings.findFirst(),
       getTeleprompterConfig(),
-      getScriptDeckJson(script.id),
     ]);
     let feedbackCategories = [
       "Pacing / Dead Air",
@@ -321,9 +337,12 @@ export async function GET(
         rows_data: rowsData,
         custom_notes: script.custom_notes || "",
         canvas_drawings: script.canvas_drawings || "",
+        whiteboard_json: script.whiteboard_json || "",
+        primary_script_source: normalizePrimaryScriptSource(
+          script.primary_script_source
+        ),
         media_attachments: mediaAttachments,
         comments: comments,
-        whiteboard_deck_json: whiteboardDeckJson,
         updated_at: script.updated_at,
       },
       feedbackCategories,
@@ -355,6 +374,7 @@ export async function POST(
   }
 
   try {
+    await ensureScriptWhiteboardColumns();
     const { contentId } = await params;
     const userEmail = session.user.email.toLowerCase().trim();
     const isCreator = isCreatorEmail(userEmail) || session.user.role === "creator";
@@ -407,8 +427,33 @@ export async function POST(
       custom_notes,
       canvas_drawings,
       media_attachments,
-      whiteboard_deck_json,
+      whiteboard_json,
+      primary_script_source,
     } = body;
+
+    if (
+      primary_script_source !== undefined &&
+      (typeof primary_script_source !== "string" ||
+        !VALID_PRIMARY_SOURCES.includes(
+          primary_script_source as PrimaryScriptSource
+        ))
+    ) {
+      return NextResponse.json(
+        { error: "Invalid primary_script_source" },
+        { status: 400 }
+      );
+    }
+
+    if (
+      whiteboard_json !== undefined &&
+      whiteboard_json !== null &&
+      typeof whiteboard_json !== "string"
+    ) {
+      return NextResponse.json(
+        { error: "whiteboard_json must be a string" },
+        { status: 400 }
+      );
+    }
 
     // Filter out system columns from columns_schema
     const cleanColumns = Array.isArray(columns_schema)
@@ -426,24 +471,30 @@ export async function POST(
         rows_data: JSON.stringify(rows_data || []),
         custom_notes: custom_notes ?? "",
         canvas_drawings: canvas_drawings ?? "",
+        whiteboard_json: typeof whiteboard_json === "string" ? whiteboard_json : "",
+        primary_script_source: normalizePrimaryScriptSource(primary_script_source),
         media_attachments: JSON.stringify(media_attachments || []),
         comments: "[]",
       },
       update: {
-        columns_schema: JSON.stringify(cleanColumns),
-        rows_data: JSON.stringify(rows_data || []),
+        columns_schema:
+          columns_schema !== undefined ? JSON.stringify(cleanColumns) : undefined,
+        rows_data:
+          rows_data !== undefined ? JSON.stringify(rows_data || []) : undefined,
         custom_notes: custom_notes !== undefined ? custom_notes : undefined,
         canvas_drawings: canvas_drawings !== undefined ? canvas_drawings : undefined,
-        media_attachments: media_attachments !== undefined ? JSON.stringify(media_attachments) : undefined,
+        whiteboard_json:
+          whiteboard_json !== undefined ? (whiteboard_json ?? "") : undefined,
+        primary_script_source:
+          primary_script_source !== undefined
+            ? (primary_script_source as PrimaryScriptSource)
+            : undefined,
+        media_attachments:
+          media_attachments !== undefined
+            ? JSON.stringify(media_attachments)
+            : undefined,
       },
     });
-
-    if (whiteboard_deck_json !== undefined) {
-      await saveScriptDeckJson(
-        updated.id,
-        whiteboard_deck_json ? String(whiteboard_deck_json) : null
-      );
-    }
 
     return NextResponse.json({
       success: true,

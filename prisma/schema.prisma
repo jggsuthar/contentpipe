@@ -183,9 +183,10 @@ model Script {
   rows_data             String       @default("[]") // JSON array: [{ sr_no, dialogue, roll, description, remarks }]
   custom_notes          String?      // Rich text / scratchpad notes
   canvas_drawings       String?      // Canvas drawing vector / stroke data
+  whiteboard_json       String?      // Full Whiteboard v3 .jsdeck.json string (stored losslessly)
+  primary_script_source String       @default("table") // "table" | "notes" | "whiteboard_json"
   media_attachments     String       @default("[]") // JSON array: [{ id, name, data_url, created_at }]
   comments              String       @default("[]") // JSON array: [{ id, sr_no, author_email, category, severity, body, is_resolved, created_at }]
-  whiteboard_deck_json  String?      // Optional imported Whiteboard v2/v3 .jsdeck.json payload
   created_at            DateTime     @default(now())
   updated_at            DateTime     @default(now()) @updatedAt
 

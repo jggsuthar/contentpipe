@@ -4,6 +4,8 @@ import { checkPermission, verifyPermission } from "@/lib/api-guard";
 import { generateIdeaContentId } from "@/lib/id-generator";
 import { ensureLegacyIdeasMigrated } from "@/lib/idea-migration";
 import { hasNotesContent } from "@/lib/notes-utils";
+import { hasWhiteboardJsonScript } from "@/lib/whiteboard-json-utils";
+import { ensureScriptWhiteboardColumns } from "@/lib/script-whiteboard-db";
 
 const IDEA_INCLUDE = {
   brand: { select: { id: true, name: true, color: true } },
@@ -21,6 +23,7 @@ const IDEA_INCLUDE = {
       id: true,
       rows_data: true,
       custom_notes: true,
+      whiteboard_json: true,
     },
   },
 } as const;
@@ -49,6 +52,7 @@ type HydratedIdeaItem = {
     id: string;
     rows_data: string;
     custom_notes: string | null;
+    whiteboard_json: string | null;
   } | null;
 };
 
@@ -56,7 +60,8 @@ function formatIdeaResponse(item: HydratedIdeaItem) {
   const hasScript = Boolean(
     item.script &&
       ((item.script.rows_data && item.script.rows_data !== "[]") ||
-        hasNotesContent(item.script.custom_notes))
+        hasNotesContent(item.script.custom_notes) ||
+        hasWhiteboardJsonScript(item.script.whiteboard_json))
   );
   const hasContent = Boolean(
     (item.drive_folders && item.drive_folders !== "{}") ||
@@ -86,6 +91,7 @@ export async function GET(req: NextRequest) {
 
   try {
     await ensureLegacyIdeasMigrated();
+    await ensureScriptWhiteboardColumns();
 
     const { searchParams } = new URL(req.url);
     const contentTypeId = searchParams.get("contentTypeId");
@@ -137,6 +143,7 @@ export async function POST(req: NextRequest) {
 
   try {
     await ensureLegacyIdeasMigrated();
+    await ensureScriptWhiteboardColumns();
 
     const body = await req.json();
     const cleanTitle = typeof body.title === "string" ? body.title.trim() : "";
@@ -201,6 +208,7 @@ export async function PATCH(req: NextRequest) {
 
   try {
     await ensureLegacyIdeasMigrated();
+    await ensureScriptWhiteboardColumns();
 
     const body = await req.json();
     const {
@@ -330,6 +338,7 @@ export async function DELETE(req: NextRequest) {
 
   try {
     await ensureLegacyIdeasMigrated();
+    await ensureScriptWhiteboardColumns();
 
     const { searchParams } = new URL(req.url);
     let id = searchParams.get("id");

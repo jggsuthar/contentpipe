@@ -1,41 +1,26 @@
 "use client";
 
-import React, { useState, useEffect, useRef, use, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useRef, use, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import {
-  Loader2,
-  AlertCircle,
-  Layers,
-  Video,
-  Sparkles,
-  Clock,
-  Download,
-  ChevronDown,
-  ChevronUp,
-  FileJson,
-} from "lucide-react";
+import { Loader2, AlertCircle } from "lucide-react";
 import { ScriptHeader } from "@/components/scripts/script-header";
 import { ScriptTable } from "@/components/scripts/script-table";
 import { ScriptNotes } from "@/components/scripts/script-notes";
+import { ScriptWhiteboardJson } from "@/components/scripts/script-whiteboard-json";
 import { ScriptCommentsDrawer } from "@/components/scripts/script-comments-drawer";
 import { TeleprompterView } from "@/components/scripts/teleprompter-view";
-import { ImportDeckModal } from "@/components/scripts/import-deck-modal";
 import {
   ScriptColumnSchema,
   ScriptRowData,
   ScriptComment,
   ScriptLifecycleStatus,
+  PrimaryScriptSource,
 } from "@/types/database";
 import { extractNotesPlainText, hasNotesContent } from "@/lib/notes-utils";
 import {
-  WhiteboardDeckV3,
-  buildUpdatedDeckForExport,
-  computeWhiteboardDeckSummary,
-  convertDeckToSerializedNotes,
-  convertDeckToTableData,
-  parseWhiteboardDeckJson,
-  resolveDeckColumnIds,
-} from "@/lib/whiteboard-deck-import";
+  hasWhiteboardJsonScript,
+  exportWhiteboardPlainText,
+} from "@/lib/whiteboard-json-utils";
 import {
   DEFAULT_TELEPROMPTER_CONFIG,
   TeleprompterConfig,
@@ -61,9 +46,7 @@ export default function ScriptStudioPage({
   const [columns, setColumns] = useState<ScriptColumnSchema[]>([]);
   const [rows, setRows] = useState<ScriptRowData[]>([]);
   const [customNotes, setCustomNotes] = useState<string>("");
-  const [whiteboardDeck, setWhiteboardDeck] = useState<WhiteboardDeckV3 | null>(null);
-  const [importModalOpen, setImportModalOpen] = useState(false);
-  const [deckBannerExpanded, setDeckBannerExpanded] = useState(false);
+  const [whiteboardJson, setWhiteboardJson] = useState<string>("");
   const [comments, setComments] = useState<ScriptComment[]>([]);
   const [feedbackCategories, setFeedbackCategories] = useState<string[]>([]);
   const [teleprompterConfig, setTeleprompterConfig] = useState<TeleprompterConfig>(
@@ -78,19 +61,22 @@ export default function ScriptStudioPage({
     userEmail: "",
   });
 
-  // Notes as Main Script State (Hero View Mode), Minimize & Stacking Layout States
-  const [isNotesMainScript, setIsNotesMainScript] = useState<boolean>(false);
+  // 3-Way Primary Script Source (synced in DB), Minimize & Stacking Layout States
+  const [primaryScriptSource, setPrimaryScriptSource] =
+    useState<PrimaryScriptSource>("table");
   const [isTableMinimized, setIsTableMinimized] = useState<boolean>(false);
   const [isNotesMinimized, setIsNotesMinimized] = useState<boolean>(false);
+  const [isWhiteboardMinimized, setIsWhiteboardMinimized] = useState<boolean>(false);
   const [layoutOrientation, setLayoutOrientation] = useState<"vertical" | "horizontal">("vertical");
-  const [mobileWorkspaceMode, setMobileWorkspaceMode] = useState<"notes" | "table" | "both">("table");
+  const [mobileWorkspaceMode, setMobileWorkspaceMode] =
+    useState<PrimaryScriptSource>("table");
 
   // Session Undo / Redo History Stack with Local Cache
   interface SessionSnapshot {
     rows: ScriptRowData[];
     columns: ScriptColumnSchema[];
     notes: string;
-    deckJson: string | null;
+    whiteboardJson: string;
   }
   const historyRef = useRef<SessionSnapshot[]>([]);
   const historyIndexRef = useRef<number>(-1);
@@ -117,58 +103,44 @@ export default function ScriptStudioPage({
   const latestColumnsRef = useRef<ScriptColumnSchema[]>(columns);
   const latestRowsRef = useRef<ScriptRowData[]>(rows);
   const latestNotesRef = useRef<string>(customNotes);
-  const latestDeckJsonRef = useRef<string | null>(null);
-  const deckDirtyRef = useRef<boolean>(false);
+  const latestWhiteboardJsonRef = useRef<string>(whiteboardJson);
+  const latestPrimarySourceRef = useRef<PrimaryScriptSource>(primaryScriptSource);
 
   latestColumnsRef.current = columns;
   latestRowsRef.current = rows;
   latestNotesRef.current = customNotes;
-
-  const syncDeckStateFromJson = useCallback((rawDeckJson: string | null) => {
-    latestDeckJsonRef.current = rawDeckJson;
-    if (!rawDeckJson) {
-      setWhiteboardDeck(null);
-      return;
-    }
-    const parsed = parseWhiteboardDeckJson(rawDeckJson);
-    setWhiteboardDeck(parsed.ok ? parsed.deck : null);
-  }, []);
+  latestWhiteboardJsonRef.current = whiteboardJson;
+  latestPrimarySourceRef.current = primaryScriptSource;
 
   const persistScriptPayload = useCallback(
     async (payload?: {
       cols?: ScriptColumnSchema[];
       r?: ScriptRowData[];
       notes?: string;
-      deckJson?: string | null;
+      whiteboardJson?: string;
+      primarySource?: PrimaryScriptSource;
     }) => {
       if (!userPermissions.canEdit) return;
       setSaveStatus("saving");
       try {
-        const bodyPayload: Record<string, unknown> = {
-          columns_schema: payload?.cols ?? latestColumnsRef.current,
-          rows_data: payload?.r ?? latestRowsRef.current,
-          custom_notes:
-            payload?.notes !== undefined ? payload.notes : latestNotesRef.current,
-        };
-        const shouldIncludeDeck =
-          payload?.deckJson !== undefined ||
-          deckDirtyRef.current ||
-          latestDeckJsonRef.current !== null;
-        if (shouldIncludeDeck) {
-          bodyPayload.whiteboard_deck_json =
-            payload?.deckJson !== undefined
-              ? payload.deckJson
-              : latestDeckJsonRef.current;
-        }
-
         const res = await fetch(`/api/scripts/${contentId}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(bodyPayload),
+          body: JSON.stringify({
+            columns_schema: payload?.cols ?? latestColumnsRef.current,
+            rows_data: payload?.r ?? latestRowsRef.current,
+            custom_notes:
+              payload?.notes !== undefined ? payload.notes : latestNotesRef.current,
+            whiteboard_json:
+              payload?.whiteboardJson !== undefined
+                ? payload.whiteboardJson
+                : latestWhiteboardJsonRef.current,
+            primary_script_source:
+              payload?.primarySource ?? latestPrimarySourceRef.current,
+          }),
         });
 
         if (res.ok) {
-          if (shouldIncludeDeck) deckDirtyRef.current = false;
           setSaveStatus("saved");
         } else {
           setSaveStatus("unsaved");
@@ -187,16 +159,19 @@ export default function ScriptStudioPage({
       cols?: ScriptColumnSchema[];
       r?: ScriptRowData[];
       notes?: string;
-      deckJson?: string | null;
+      whiteboardJson?: string;
+      primarySource?: PrimaryScriptSource;
     }) => {
       if (isFirstLoad.current || !userPermissions.canEdit) return;
 
       if (payload.cols !== undefined) latestColumnsRef.current = payload.cols;
       if (payload.r !== undefined) latestRowsRef.current = payload.r;
       if (payload.notes !== undefined) latestNotesRef.current = payload.notes;
-      if (payload.deckJson !== undefined) {
-        latestDeckJsonRef.current = payload.deckJson;
-        deckDirtyRef.current = true;
+      if (payload.whiteboardJson !== undefined) {
+        latestWhiteboardJsonRef.current = payload.whiteboardJson;
+      }
+      if (payload.primarySource !== undefined) {
+        latestPrimarySourceRef.current = payload.primarySource;
       }
 
       setSaveStatus("unsaved");
@@ -256,20 +231,24 @@ export default function ScriptStudioPage({
       const loadedCols = data.script.columns_schema || [];
       const loadedRows = data.script.rows_data || [];
       const loadedNotes = data.script.custom_notes || "";
-      const loadedDeckJson: string | null =
-        typeof data.script.whiteboard_deck_json === "string" &&
-        data.script.whiteboard_deck_json.trim()
-          ? data.script.whiteboard_deck_json
-          : null;
+      const loadedWb = data.script.whiteboard_json || "";
+      const rawDbPrimary = data.script.primary_script_source;
+      const dbPrimary: PrimaryScriptSource =
+        rawDbPrimary === "notes" ||
+        rawDbPrimary === "whiteboard_json" ||
+        rawDbPrimary === "table"
+          ? rawDbPrimary
+          : "table";
 
       latestColumnsRef.current = loadedCols;
       latestRowsRef.current = loadedRows;
       latestNotesRef.current = loadedNotes;
+      latestWhiteboardJsonRef.current = loadedWb;
 
       setColumns(loadedCols);
       setRows(loadedRows);
       setCustomNotes(loadedNotes);
-      syncDeckStateFromJson(loadedDeckJson);
+      setWhiteboardJson(loadedWb);
       setComments(data.script.comments || []);
       setFeedbackCategories(data.feedbackCategories || []);
       if (data.teleprompterConfig) {
@@ -278,29 +257,70 @@ export default function ScriptStudioPage({
       setUserPermissions(data.userPermissions || {});
       setSaveStatus("saved");
 
-      if (!options?.silent) {
-        // Load Notes Main Script & section minimize preferences from localStorage
+      if (options?.silent) {
+        latestPrimarySourceRef.current = dbPrimary;
+        setPrimaryScriptSource(dbPrimary);
+      } else {
+        // Resolve Primary Script (with backwards-compat fallback for legacy localStorage flag)
+        let resolvedPrimary: PrimaryScriptSource = dbPrimary;
         try {
-          const storedMain = localStorage.getItem(`contentpipe_notes_main_${contentId}`);
-          if (storedMain === "true") {
-            setIsNotesMainScript(true);
-            setMobileWorkspaceMode("notes");
-          } else {
-            setMobileWorkspaceMode("table");
+          if (
+            dbPrimary === "table" &&
+            localStorage.getItem(`contentpipe_notes_main_${contentId}`) === "true"
+          ) {
+            resolvedPrimary = "notes";
           }
-          const storedTableMin = localStorage.getItem(`contentpipe_table_min_${contentId}`);
-          if (storedTableMin === "true") {
-            setIsTableMinimized(true);
-          }
-          const storedNotesMin = localStorage.getItem(`contentpipe_notes_min_${contentId}`);
-          if (storedNotesMin === "true") {
-            setIsNotesMinimized(true);
-          }
+
+          latestPrimarySourceRef.current = resolvedPrimary;
+          setPrimaryScriptSource(resolvedPrimary);
+          setMobileWorkspaceMode(resolvedPrimary);
+
+          // Primary bucket is ALWAYS expanded; non-primary empty buckets auto-minimize
+          // unless user saved an explicit preference in localStorage.
+          const savedWbMin = localStorage.getItem(`contentpipe_wb_min_${contentId}`);
+          const savedNotesMin = localStorage.getItem(`contentpipe_notes_min_${contentId}`);
+          const savedTableMin = localStorage.getItem(`contentpipe_table_min_${contentId}`);
+
+          setIsWhiteboardMinimized(
+            resolvedPrimary === "whiteboard_json"
+              ? false
+              : savedWbMin !== null
+              ? savedWbMin === "true"
+              : !hasWhiteboardJsonScript(loadedWb)
+          );
+          setIsNotesMinimized(
+            resolvedPrimary === "notes"
+              ? false
+              : savedNotesMin !== null
+              ? savedNotesMin === "true"
+              : !hasNotesContent(loadedNotes)
+          );
+          setIsTableMinimized(
+            resolvedPrimary === "table"
+              ? false
+              : savedTableMin !== null
+              ? savedTableMin === "true"
+              : loadedRows.length === 0
+          );
+
           const storedLayout = localStorage.getItem(`contentpipe_script_layout_${contentId}`);
           if (storedLayout === "horizontal" || storedLayout === "vertical") {
             setLayoutOrientation(storedLayout);
           }
-        } catch {}
+        } catch {
+          latestPrimarySourceRef.current = resolvedPrimary;
+          setPrimaryScriptSource(resolvedPrimary);
+          setMobileWorkspaceMode(resolvedPrimary);
+          setIsWhiteboardMinimized(
+            resolvedPrimary !== "whiteboard_json" && !hasWhiteboardJsonScript(loadedWb)
+          );
+          setIsNotesMinimized(
+            resolvedPrimary !== "notes" && !hasNotesContent(loadedNotes)
+          );
+          setIsTableMinimized(
+            resolvedPrimary !== "table" && loadedRows.length === 0
+          );
+        }
 
         // Initialize session history with initial snapshot
         historyRef.current = [
@@ -308,7 +328,7 @@ export default function ScriptStudioPage({
             rows: JSON.parse(JSON.stringify(loadedRows)),
             columns: JSON.parse(JSON.stringify(loadedCols)),
             notes: loadedNotes,
-            deckJson: loadedDeckJson,
+            whiteboardJson: loadedWb,
           },
         ];
         historyIndexRef.current = 0;
@@ -324,7 +344,7 @@ export default function ScriptStudioPage({
         isFirstLoad.current = false;
       }
     }
-  }, [contentId, updateUndoRedoFlags, syncDeckStateFromJson]);
+  }, [contentId, updateUndoRedoFlags]);
 
   useEffect(() => {
     fetchScriptData();
@@ -336,16 +356,14 @@ export default function ScriptStudioPage({
       newRows: ScriptRowData[],
       newCols: ScriptColumnSchema[],
       newNotes: string,
-      newDeckJson?: string | null
+      newWhiteboardJson: string
     ) => {
       const curIdx = historyIndexRef.current;
-      const resolvedDeckJson =
-        newDeckJson !== undefined ? newDeckJson : latestDeckJsonRef.current;
       const snapshot: SessionSnapshot = {
         rows: JSON.parse(JSON.stringify(newRows)),
         columns: JSON.parse(JSON.stringify(newCols)),
         notes: newNotes,
-        deckJson: resolvedDeckJson,
+        whiteboardJson: newWhiteboardJson,
       };
 
       const nextHistory = historyRef.current.slice(0, curIdx + 1);
@@ -361,7 +379,7 @@ export default function ScriptStudioPage({
             rows: newRows,
             columns: newCols,
             notes: newNotes,
-            deckJson: resolvedDeckJson,
+            whiteboardJson: newWhiteboardJson,
             timestamp: Date.now(),
           })
         );
@@ -383,20 +401,20 @@ export default function ScriptStudioPage({
     const restoredRows = JSON.parse(JSON.stringify(snapshot.rows));
     const restoredCols = JSON.parse(JSON.stringify(snapshot.columns));
     const restoredNotes = snapshot.notes;
-    const restoredDeckJson = snapshot.deckJson ?? null;
+    const restoredWb = snapshot.whiteboardJson;
 
     setRows(restoredRows);
     setColumns(restoredCols);
     setCustomNotes(restoredNotes);
-    syncDeckStateFromJson(restoredDeckJson);
+    setWhiteboardJson(restoredWb);
 
     triggerAutoSave({
       r: restoredRows,
       cols: restoredCols,
       notes: restoredNotes,
-      deckJson: restoredDeckJson,
+      whiteboardJson: restoredWb,
     });
-  }, [triggerAutoSave, updateUndoRedoFlags, syncDeckStateFromJson]);
+  }, [triggerAutoSave, updateUndoRedoFlags]);
 
   // Global Session Redo
   const handleGlobalRedo = useCallback(() => {
@@ -411,20 +429,20 @@ export default function ScriptStudioPage({
     const restoredRows = JSON.parse(JSON.stringify(snapshot.rows));
     const restoredCols = JSON.parse(JSON.stringify(snapshot.columns));
     const restoredNotes = snapshot.notes;
-    const restoredDeckJson = snapshot.deckJson ?? null;
+    const restoredWb = snapshot.whiteboardJson;
 
     setRows(restoredRows);
     setColumns(restoredCols);
     setCustomNotes(restoredNotes);
-    syncDeckStateFromJson(restoredDeckJson);
+    setWhiteboardJson(restoredWb);
 
     triggerAutoSave({
       r: restoredRows,
       cols: restoredCols,
       notes: restoredNotes,
-      deckJson: restoredDeckJson,
+      whiteboardJson: restoredWb,
     });
-  }, [triggerAutoSave, updateUndoRedoFlags, syncDeckStateFromJson]);
+  }, [triggerAutoSave, updateUndoRedoFlags]);
 
   // Global keyboard shortcuts: Ctrl+Z (Undo) and Ctrl+Y (Redo)
   useEffect(() => {
@@ -445,12 +463,37 @@ export default function ScriptStudioPage({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handleGlobalUndo, handleGlobalRedo]);
 
-  const handleToggleNotesMainScript = () => {
-    const nextVal = !isNotesMainScript;
-    setIsNotesMainScript(nextVal);
+  const handleSelectPrimaryScript = (nextSource: PrimaryScriptSource) => {
+    setPrimaryScriptSource(nextSource);
+    latestPrimarySourceRef.current = nextSource;
+    setMobileWorkspaceMode(nextSource);
+
     try {
-      localStorage.setItem(`contentpipe_notes_main_${contentId}`, String(nextVal));
-    } catch {}
+      localStorage.setItem(
+        `contentpipe_notes_main_${contentId}`,
+        String(nextSource === "notes")
+      );
+      if (nextSource === "whiteboard_json") {
+        setIsWhiteboardMinimized(false);
+        localStorage.setItem(`contentpipe_wb_min_${contentId}`, "false");
+      } else if (nextSource === "notes") {
+        setIsNotesMinimized(false);
+        localStorage.setItem(`contentpipe_notes_min_${contentId}`, "false");
+      } else {
+        setIsTableMinimized(false);
+        localStorage.setItem(`contentpipe_table_min_${contentId}`, "false");
+      }
+    } catch {
+      if (nextSource === "whiteboard_json") setIsWhiteboardMinimized(false);
+      else if (nextSource === "notes") setIsNotesMinimized(false);
+      else setIsTableMinimized(false);
+    }
+
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    void persistScriptPayload({ primarySource: nextSource });
   };
 
   const handleToggleTableMinimized = () => {
@@ -466,6 +509,14 @@ export default function ScriptStudioPage({
     setIsNotesMinimized(nextVal);
     try {
       localStorage.setItem(`contentpipe_notes_min_${contentId}`, String(nextVal));
+    } catch {}
+  };
+
+  const handleToggleWhiteboardMinimized = () => {
+    const nextVal = !isWhiteboardMinimized;
+    setIsWhiteboardMinimized(nextVal);
+    try {
+      localStorage.setItem(`contentpipe_wb_min_${contentId}`, String(nextVal));
     } catch {}
   };
 
@@ -500,97 +551,43 @@ export default function ScriptStudioPage({
   // Handlers for state updates
   const handleUpdateColumns = (newCols: ScriptColumnSchema[]) => {
     setColumns(newCols);
-    pushSessionSnapshot(rows, newCols, customNotes);
+    pushSessionSnapshot(rows, newCols, customNotes, whiteboardJson);
     triggerAutoSave({ cols: newCols });
   };
 
   const handleUpdateRows = (newRows: ScriptRowData[]) => {
     setRows(newRows);
-    pushSessionSnapshot(newRows, columns, customNotes);
+    pushSessionSnapshot(newRows, columns, customNotes, whiteboardJson);
     triggerAutoSave({ r: newRows });
   };
 
   const handleUpdateNotes = (notes: string) => {
     setCustomNotes(notes);
-    pushSessionSnapshot(rows, columns, notes);
+    pushSessionSnapshot(rows, columns, notes, whiteboardJson);
     triggerAutoSave({ notes });
   };
 
-  // Import Whiteboard v2/v3 .jsdeck.json into both Script Table & Notes
-  const handleImportWhiteboardDeck = async (
-    deck: WhiteboardDeckV3,
-    rawJson: string
-  ) => {
-    const { columns: nextCols, rows: nextRows } = convertDeckToTableData(
-      deck,
-      latestColumnsRef.current
-    );
-    const nextNotes = convertDeckToSerializedNotes(deck);
-
-    latestColumnsRef.current = nextCols;
-    latestRowsRef.current = nextRows;
-    latestNotesRef.current = nextNotes;
-    latestDeckJsonRef.current = rawJson;
-
-    setColumns(nextCols);
-    setRows(nextRows);
-    setCustomNotes(nextNotes);
-    setWhiteboardDeck(deck);
-
-    pushSessionSnapshot(nextRows, nextCols, nextNotes, rawJson);
-
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-      saveTimeoutRef.current = null;
-    }
-
-    await persistScriptPayload({
-      cols: nextCols,
-      r: nextRows,
-      notes: nextNotes,
-      deckJson: rawJson,
-    });
-
-    setImportModalOpen(false);
+  const handleUpdateWhiteboardJson = (nextJson: string) => {
+    setWhiteboardJson(nextJson);
+    pushSessionSnapshot(rows, columns, customNotes, nextJson);
+    triggerAutoSave({ whiteboardJson: nextJson });
   };
-
-  // Export updated .jsdeck.json incorporating any dialogue edits made in Script Table
-  const handleExportDeckJson = () => {
-    if (!whiteboardDeck) return;
-    const { dialogueColId } = resolveDeckColumnIds(latestColumnsRef.current);
-    const updatedDeck = buildUpdatedDeckForExport(
-      whiteboardDeck,
-      latestRowsRef.current,
-      dialogueColId
-    );
-    const baseName =
-      contentItem?.unique_content_id ||
-      whiteboardDeck.contentId ||
-      whiteboardDeck.id ||
-      "whiteboard-deck";
-    const safeFilename = String(baseName).replace(/[^a-zA-Z0-9._-]+/g, "_");
-    const blob = new Blob([JSON.stringify(updatedDeck, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${safeFilename}.jsdeck.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-  };
-
-  const deckSummary = useMemo(
-    () => (whiteboardDeck ? computeWhiteboardDeckSummary(whiteboardDeck) : null),
-    [whiteboardDeck]
-  );
-
-  const hasExistingScript = rows.length > 0 || hasNotesContent(customNotes);
 
   // Export / Copy dialogue script
   const handleExportText = () => {
+    if (
+      primaryScriptSource === "whiteboard_json" &&
+      hasWhiteboardJsonScript(whiteboardJson)
+    ) {
+      const wbExport = `${contentItem?.title || "Video Script"}\nUnique Content ID: ${
+        contentItem?.unique_content_id || "N/A"
+      }\n\n========================================\n\n${exportWhiteboardPlainText(
+        whiteboardJson
+      )}`;
+      navigator.clipboard.writeText(wbExport);
+      return;
+    }
+
     const transcript = rows
       .map((r) => {
         const roll = r.col_roll || r.roll_type ? `[${r.col_roll || r.roll_type}] ` : "";
@@ -726,9 +723,9 @@ export default function ScriptStudioPage({
         rows={rows}
         columns={columns}
         notesText={customNotes}
-        isNotesMainScript={isNotesMainScript}
+        whiteboardJson={whiteboardJson}
+        primaryScriptSource={primaryScriptSource}
         teleprompterConfig={teleprompterConfig}
-        whiteboardDeck={whiteboardDeck}
         videoTitle={contentItem?.title || "Video Script"}
         uniqueContentId={contentItem?.unique_content_id}
         onRefreshScript={() => fetchScriptData({ silent: true })}
@@ -789,159 +786,52 @@ export default function ScriptStudioPage({
             onRedo={handleGlobalRedo}
             layoutOrientation={layoutOrientation}
             onToggleLayout={handleToggleLayout}
-            onOpenImportDeck={() => setImportModalOpen(true)}
-            hasWhiteboardDeck={Boolean(whiteboardDeck)}
-            onExportDeckJson={handleExportDeckJson}
           />
 
           {/* Main Studio Body - Full Edge-to-Edge Utilization */}
-          <main
-            className={`w-full flex-1 px-2 py-2 sm:px-3 md:px-6 md:py-3 ${
-              layoutOrientation === "horizontal" && !isTableMinimized && !isNotesMinimized
-                ? "grid grid-cols-1 lg:grid-cols-2 gap-2.5 sm:gap-4 items-start"
-                : "flex flex-col gap-2.5 sm:gap-4"
-            }`}
-          >
-            {/* Mobile Segmented Workspace Mode Switcher (< md) */}
-            <div className="md:hidden col-span-full flex items-center p-1 rounded-xl glass-subtle border border-border/80 w-full">
-              {(
-                [
-                  { id: "notes", label: "Notes" },
-                  { id: "table", label: "Table" },
-                  { id: "both", label: "Both" },
-                ] as const
-              ).map((tab) => {
-                const isActive = mobileWorkspaceMode === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setMobileWorkspaceMode(tab.id)}
-                    className={`flex-1 min-h-[36px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                      isActive
-                        ? "bg-primary text-primary-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
+          {(() => {
+            const expandedCount =
+              (isWhiteboardMinimized ? 0 : 1) +
+              (isNotesMinimized ? 0 : 1) +
+              (isTableMinimized ? 0 : 1);
+            const useHorizontalGrid =
+              layoutOrientation === "horizontal" && expandedCount >= 2;
 
-            {/* Compact Collapsible Whiteboard Deck Summary Banner */}
-            {deckSummary && (
-              <div className="col-span-full card-theme px-3 py-2.5 sm:px-4 rounded-xl border border-primary/25 bg-primary/[0.04] space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-foreground min-w-0">
-                      <FileJson className="w-3.5 h-3.5 text-primary shrink-0" />
-                      <span className="truncate max-w-[240px] sm:max-w-sm">
-                        {deckSummary.deckName}
-                      </span>
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-primary/15 text-primary font-mono text-[10px] font-bold">
-                      v{deckSummary.schemaVersion}
-                    </span>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 font-mono text-[10px] font-semibold">
-                      <Layers className="w-3 h-3" />
-                      {deckSummary.presentableCount} Visual
-                    </span>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-400 font-mono text-[10px] font-semibold">
-                      <Video className="w-3 h-3" />
-                      {deckSummary.arollOnlyCount} A-Roll
-                    </span>
-                    <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-muted border border-border font-mono text-[10px] text-muted-foreground">
-                      {deckSummary.animationCount} Anim
-                    </span>
-                    {deckSummary.ghostCount > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-400 font-mono text-[10px] font-semibold">
-                        <Sparkles className="w-3 h-3" />
-                        {deckSummary.ghostCount} Ghost
-                      </span>
-                    )}
-                    <span className="inline-flex items-center gap-1 text-[10px] font-mono text-muted-foreground">
-                      <Clock className="w-3 h-3" />
-                      {deckSummary.wordCount.toLocaleString()}w • ~{deckSummary.estimatedMinutes}m
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={handleExportDeckJson}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-muted/80 hover:bg-muted text-foreground border border-border flex items-center gap-1 cursor-pointer"
-                      title="Download updated .jsdeck.json"
-                    >
-                      <Download className="w-3 h-3" />
-                      <span className="hidden sm:inline">Export</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeckBannerExpanded((prev) => !prev)}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 flex items-center gap-1 cursor-pointer"
-                    >
-                      <span>Slides ({deckSummary.totalSlides})</span>
-                      {deckBannerExpanded ? (
-                        <ChevronUp className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {deckBannerExpanded && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2 border-t border-border/70">
-                    {deckSummary.slides.map((slide) => (
-                      <div
-                        key={`${slide.id}-${slide.index}`}
-                        className="rounded-lg border border-border/80 bg-background/60 px-2.5 py-2 space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold truncate">
-                            <span className="font-mono text-[10px] text-muted-foreground mr-1.5">
-                              #{slide.index + 1}
-                            </span>
-                            {slide.title}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold uppercase shrink-0 ${
-                              slide.slideRole === "aroll-only"
-                                ? "bg-amber-500/15 text-amber-400"
-                                : "bg-emerald-500/15 text-emerald-400"
-                            }`}
-                          >
-                            {slide.slideRole === "aroll-only" ? "A-Roll" : "Visual"}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-muted-foreground">
-                          <span>{slide.wordCount} words</span>
-                          {slide.animationCount > 0 && <span>• {slide.animationCount} anim</span>}
-                          {slide.ghostCount > 0 && (
-                            <span className="text-sky-400">
-                              • {slide.ghostCount} ghost/sketch
-                            </span>
-                          )}
-                        </div>
-                        {slide.ghostLabels.length > 0 && (
-                          <p className="text-[10px] text-sky-400/90 truncate font-mono">
-                            Nano Banana: {slide.ghostLabels.join(", ")}
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {(() => {
-              const notesSection = (
+            const sectionMap: Record<PrimaryScriptSource, React.ReactNode> = {
+              whiteboard_json: (
+                <section
+                  key="whiteboard_json"
+                  className={`min-w-0 animate-in fade-in duration-150 ${
+                    useHorizontalGrid && isWhiteboardMinimized
+                      ? "lg:col-span-full"
+                      : ""
+                  } ${
+                    mobileWorkspaceMode === "whiteboard_json"
+                      ? "block"
+                      : "hidden md:block"
+                  }`}
+                >
+                  <ScriptWhiteboardJson
+                    whiteboardJson={whiteboardJson}
+                    contentItemUniqueId={contentItem?.unique_content_id}
+                    canEdit={userPermissions.canEdit}
+                    onUpdateWhiteboardJson={handleUpdateWhiteboardJson}
+                    isMainScript={primaryScriptSource === "whiteboard_json"}
+                    onMakeMainScript={() =>
+                      handleSelectPrimaryScript("whiteboard_json")
+                    }
+                    isMinimized={isWhiteboardMinimized}
+                    onToggleMinimize={handleToggleWhiteboardMinimized}
+                  />
+                </section>
+              ),
+              notes: (
                 <section
                   key="notes"
                   className={`min-w-0 animate-in fade-in duration-150 ${
-                    mobileWorkspaceMode === "table" ? "hidden md:block" : "block"
+                    useHorizontalGrid && isNotesMinimized ? "lg:col-span-full" : ""
+                  } ${
+                    mobileWorkspaceMode === "notes" ? "block" : "hidden md:block"
                   }`}
                 >
                   <ScriptNotes
@@ -949,20 +839,25 @@ export default function ScriptStudioPage({
                     canEdit={userPermissions.canEdit}
                     onUpdateNotes={handleUpdateNotes}
                     teleprompterConfig={teleprompterConfig}
-                    isMainScript={isNotesMainScript}
-                    onToggleMainScript={handleToggleNotesMainScript}
+                    isMainScript={primaryScriptSource === "notes"}
+                    onToggleMainScript={() => handleSelectPrimaryScript("notes")}
                     isMinimized={isNotesMinimized}
                     onToggleMinimize={handleToggleNotesMinimized}
-                    isExpandedWorkspace={isTableMinimized && !isNotesMinimized}
+                    isExpandedWorkspace={
+                      isTableMinimized &&
+                      isWhiteboardMinimized &&
+                      !isNotesMinimized
+                    }
                   />
                 </section>
-              );
-
-              const tableSection = (
+              ),
+              table: (
                 <section
                   key="table"
                   className={`min-w-0 ${
-                    mobileWorkspaceMode === "notes" ? "hidden md:block" : "block"
+                    useHorizontalGrid && isTableMinimized ? "lg:col-span-full" : ""
+                  } ${
+                    mobileWorkspaceMode === "table" ? "block" : "hidden md:block"
                   }`}
                 >
                   <ScriptTable
@@ -974,23 +869,81 @@ export default function ScriptStudioPage({
                     onUpdateColumns={handleUpdateColumns}
                     onUpdateRows={handleUpdateRows}
                     onOpenRowComments={handleOpenRowComments}
-                    openCommentsCount={comments.filter((c) => !c.is_resolved).length}
+                    openCommentsCount={
+                      comments.filter((c) => !c.is_resolved).length
+                    }
                     onOpenAllComments={() => {
                       setActiveCommentRow(null);
                       setCommentsDrawerOpen(true);
                     }}
+                    isMainScript={primaryScriptSource === "table"}
+                    onMakeMainScript={() => handleSelectPrimaryScript("table")}
                     isMinimized={isTableMinimized}
                     onToggleMinimize={handleToggleTableMinimized}
-                    isExpandedWorkspace={isNotesMinimized && !isTableMinimized}
+                    isExpandedWorkspace={
+                      isNotesMinimized &&
+                      isWhiteboardMinimized &&
+                      !isTableMinimized
+                    }
                   />
                 </section>
-              );
+              ),
+            };
 
-              return isNotesMainScript
-                ? [notesSection, tableSection]
-                : [tableSection, notesSection];
-            })()}
-          </main>
+            const orderedKeys: PrimaryScriptSource[] = [
+              primaryScriptSource,
+              ...(
+                ["whiteboard_json", "notes", "table"] as PrimaryScriptSource[]
+              ).filter((k) => k !== primaryScriptSource),
+            ];
+
+            return (
+              <main
+                className={`w-full flex-1 px-2 py-2 sm:px-3 md:px-6 md:py-3 ${
+                  useHorizontalGrid
+                    ? "grid grid-cols-1 lg:grid-cols-2 gap-2.5 sm:gap-4 items-start"
+                    : "flex flex-col gap-2.5 sm:gap-4"
+                }`}
+              >
+                {/* Mobile Segmented Workspace Mode Switcher (< md) */}
+                <div className="md:hidden col-span-full flex items-center p-1 rounded-xl glass-subtle border border-border/80 w-full">
+                  {(
+                    [
+                      { id: "whiteboard_json", label: "WB JSON" },
+                      { id: "notes", label: "Notes" },
+                      { id: "table", label: "Table" },
+                    ] as const
+                  ).map((tab) => {
+                    const isActive = mobileWorkspaceMode === tab.id;
+                    const isPrimary = primaryScriptSource === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setMobileWorkspaceMode(tab.id)}
+                        className={`flex-1 min-h-[36px] rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                          isActive
+                            ? "bg-primary text-primary-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        {isPrimary && (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              isActive ? "bg-primary-foreground" : "bg-primary"
+                            }`}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {orderedKeys.map((key) => sectionMap[key])}
+              </main>
+            );
+          })()}
 
           {/* Slide-out Review Feedback Drawer */}
           <ScriptCommentsDrawer
@@ -1004,15 +957,6 @@ export default function ScriptStudioPage({
             onAddComment={handleAddComment}
             onToggleResolve={handleToggleResolveComment}
             onDeleteComment={handleDeleteComment}
-          />
-
-          {/* Whiteboard Deck Import Modal */}
-          <ImportDeckModal
-            isOpen={importModalOpen}
-            onClose={() => setImportModalOpen(false)}
-            currentContentId={contentItem?.unique_content_id || null}
-            hasExistingScript={hasExistingScript}
-            onImport={handleImportWhiteboardDeck}
           />
 
           {/* Studio Footer */}

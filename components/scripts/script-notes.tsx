@@ -759,8 +759,8 @@ export function ScriptNotes({
               }`}
               title={
                 isMainScript
-                  ? "Switch back to Tabular Script as primary"
-                  : "Promote Notes to Hero Main Script and use for Teleprompter"
+                  ? "Notes is the active Primary Script"
+                  : "Set Notes as Primary Script for Script Studio & Teleprompter"
               }
             >
               <Star
@@ -768,7 +768,7 @@ export function ScriptNotes({
                   isMainScript ? "fill-primary text-primary" : "text-muted-foreground"
                 }`}
               />
-              <span>{isMainScript ? "Primary Script (Active)" : "Make Main Script"}</span>
+              <span>{isMainScript ? "Primary Script (Active)" : "Set as Primary"}</span>
             </button>
           )}
 
