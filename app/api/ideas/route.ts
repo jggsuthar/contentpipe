@@ -178,7 +178,7 @@ export async function POST(req: NextRequest) {
         : null;
     const isPinned = Boolean(body.is_pinned);
 
-    const uniqueContentId = await generateIdeaContentId(contentTypeId);
+    const uniqueContentId = await generateIdeaContentId(null, new Date());
 
     const created = await prisma.contentItem.create({
       data: {
@@ -303,9 +303,10 @@ export async function PATCH(req: NextRequest) {
       updateData.content_type_id = nextContentTypeId;
     }
 
-    if (regenerateId === true && nextContentTypeId) {
+    // Keep Idea Bank items on ID-YYMMnnn; real per-series IDs are only generated on promotion to Tracker.
+    if (regenerateId === true && !existing.unique_content_id) {
       updateData.unique_content_id = await generateIdeaContentId(
-        nextContentTypeId,
+        null,
         existing.created_at
       );
     }

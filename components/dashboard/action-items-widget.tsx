@@ -8,6 +8,7 @@ import {
   Check,
 } from "lucide-react";
 import { CustomActionItem } from "@/types/database";
+import { ContentIdBadge } from "@/components/shared/content-id-badge";
 
 export interface ActionItemPayload {
   itemId: string;
@@ -117,14 +118,21 @@ export function ActionItemsWidget({
                 {/* Content */}
                 <div className="flex-1 min-w-0 space-y-1.5">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {/* Content ID Badge with Hover tooltip & Link */}
-                    <Link
-                      href={`/tracker?highlight=${itemId}`}
-                      className="px-2 py-0.5 rounded-full font-mono font-bold text-[10px] bg-primary/15 text-primary hover:bg-primary/25 border border-primary/25 transition-colors"
-                      title={`${title} (${contentTypeName})`}
-                    >
-                      {uniqueContentId || "Slot"}
-                    </Link>
+                    {/* Content ID Badge (1-click copy) + Link to Tracker */}
+                    {uniqueContentId ? (
+                      <ContentIdBadge
+                        contentId={uniqueContentId}
+                        size="xs"
+                      />
+                    ) : (
+                      <Link
+                        href={`/tracker?highlight=${itemId}`}
+                        className="px-2 py-0.5 rounded-full font-mono font-bold text-[10px] bg-primary/15 text-primary hover:bg-primary/25 border border-primary/25 transition-colors"
+                        title={`${title} (${contentTypeName})`}
+                      >
+                        Slot
+                      </Link>
+                    )}
 
                     {isArchived && (
                       <span className="px-1.5 py-0.5 rounded-full text-[9px] font-mono glass-subtle text-muted-foreground flex items-center gap-0.5">

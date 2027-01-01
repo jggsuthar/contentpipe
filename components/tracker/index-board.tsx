@@ -9,6 +9,8 @@ import { AddPlaceholderModal } from "@/components/tracker/add-placeholder-modal"
 import { DeletePlaceholderModal } from "@/components/tracker/delete-placeholder-modal";
 import { ChangePublishDateModal } from "@/components/tracker/change-publish-date-modal";
 import { PublishDatesOrganizerModal } from "@/components/tracker/publish-dates-organizer-modal";
+import { DemoteToIdeaModal } from "@/components/tracker/demote-to-idea-modal";
+import { PickIdeaPopover } from "@/components/tracker/pick-idea-popover";
 import {
   Calendar,
   CalendarDays,
@@ -304,10 +306,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      } else if (
+      if (
         e.key === "/" &&
         !["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement)?.tagName || "") &&
         !(e.target as HTMLElement)?.isContentEditable
@@ -333,6 +332,166 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
   const [modalSeriesId, setModalSeriesId] = useState<string | null>(null);
   const [deletingRow, setDeletingRow] = useState<MatrixRowItem | null>(null);
   const [changingPublishDateRow, setChangingPublishDateRow] = useState<MatrixRowItem | null>(null);
+  const [demotingRow, setDemotingRow] = useState<MatrixRowItem | null>(null);
+  const [pickIdeaRow, setPickIdeaRow] = useState<MatrixRowItem | null>(null);
+
+  // Floating 7s Undo Toast for Reorder / Move & Push Down / Swap / Insert Gap
+  const [undoToast, setUndoToast] = useState<{
+    message: string;
+    snapshot: { id: string; publish_date: string; is_manual_publish_date: boolean }[];
+  } | null>(null);
+  const [isUndoing, setIsUndoing] = useState(false);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const pushUndoToast = (
+    message: string,
+    snapshot: { id: string; publish_date: string; is_manual_publish_date: boolean }[]
+  ) => {
+    if (!snapshot || snapshot.length === 0) return;
+    setUndoToast({ message, snapshot });
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = setTimeout(() => {
+      setUndoToast(null);
+    }, 7000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  const handleUndoReorder = async () => {
+    if (!undoToast || isUndoing) return;
+    const snap = undoToast.snapshot;
+    setIsUndoing(true);
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    try {
+      const res = await fetch("/api/tracker/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "undo", snapshot: snap }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setSyncError(d.error || "Failed to undo slot reorder");
+      } else {
+        setUndoToast(null);
+        removeSessionCache("tracker", true);
+        invalidateDashboardCache();
+        await fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
+      }
+    } catch {
+      setSyncError("Network error while undoing slot reorder");
+    } finally {
+      setIsUndoing(false);
+    }
+  };
+
+  const handleNudgeSlot = async (row: MatrixRowItem, direction: "up" | "down") => {
+    const { seriesId } = resolveRowSeriesContext(row);
+    if (!seriesId || row.id.startsWith("placeholder_")) return;
+    setSyncError(null);
+    try {
+      const res = await fetch("/api/tracker/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "nudge",
+          content_type_id: seriesId,
+          item_id: resolveItemId(row.id),
+          direction,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSyncError(data.error || "Failed to move video slot");
+        return;
+      }
+      if (!data.noop && Array.isArray(data.undo_snapshot) && data.undo_snapshot.length > 0) {
+        pushUndoToast(data.message || `Moved video ${direction} 1 slot`, data.undo_snapshot);
+      }
+      removeSessionCache("tracker", true);
+      invalidateDashboardCache();
+      await fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
+    } catch {
+      setSyncError("Network error while moving video slot");
+    }
+  };
+
+  const handleMovePushDown = async (sourceRow: MatrixRowItem, targetRow: MatrixRowItem) => {
+    const { seriesId } = resolveRowSeriesContext(sourceRow);
+    if (!seriesId || sourceRow.id.startsWith("placeholder_")) return;
+    setSyncError(null);
+    try {
+      const res = await fetch("/api/tracker/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "move_push_down",
+          content_type_id: seriesId,
+          source_item_id: resolveItemId(sourceRow.id),
+          target_publish_date: targetRow.publish_date,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSyncError(data.error || "Failed to move and push schedule down");
+        return;
+      }
+      if (!data.noop && Array.isArray(data.undo_snapshot) && data.undo_snapshot.length > 0) {
+        pushUndoToast(data.message || "Reordered schedule", data.undo_snapshot);
+      }
+      removeSessionCache("tracker", true);
+      invalidateDashboardCache();
+      await fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
+    } catch {
+      setSyncError("Network error while reordering schedule");
+    }
+  };
+
+  const handleInsertOpenGap = async (row: MatrixRowItem) => {
+    const { seriesId } = resolveRowSeriesContext(row);
+    if (!seriesId) return;
+    setSyncError(null);
+    try {
+      const res = await fetch("/api/tracker/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "insert_gap",
+          content_type_id: seriesId,
+          target_publish_date: row.publish_date,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSyncError(data.error || "Failed to insert open gap");
+        return;
+      }
+      if (!data.noop && Array.isArray(data.undo_snapshot) && data.undo_snapshot.length > 0) {
+        pushUndoToast(data.message || "Inserted open slot", data.undo_snapshot);
+      }
+      removeSessionCache("tracker", true);
+      invalidateDashboardCache();
+      await fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
+    } catch {
+      setSyncError("Network error while inserting open gap");
+    }
+  };
+
+  const handleUpdateContentId = (itemId: string, newId: string) => {
+    const resolvedId = resolveItemId(itemId);
+    applyRowsUpdate((prev) =>
+      prev.map((r) =>
+        r.id === itemId || r.id === resolvedId
+          ? { ...r, unique_content_id: newId }
+          : r
+      )
+    );
+    removeSessionCache("tracker", true);
+    invalidateDashboardCache();
+  };
 
   // Single-scroller & Floating Horizontal Scroller state
   const mainRef = useRef<HTMLDivElement>(null);
@@ -1366,6 +1525,9 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           return { ok: false, error: data.error || "Failed to swap slots" };
+        }
+        if (Array.isArray(data.undo_snapshot) && data.undo_snapshot.length > 0) {
+          pushUndoToast(data.message || "Swapped video slots", data.undo_snapshot);
         }
         return { ok: true };
       }
@@ -2439,6 +2601,12 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
               indexPermissions={indexPermissions}
               onUpdateTitle={handleUpdateTitle}
               onSwapSlots={handleSwapSlots}
+              onNudgeSlot={handleNudgeSlot}
+              onMovePushDown={handleMovePushDown}
+              onInsertOpenGap={handleInsertOpenGap}
+              onDemoteToIdeaBank={(row) => setDemotingRow(row)}
+              onPickIdeaForSlot={(row) => setPickIdeaRow(row)}
+              onUpdateContentId={handleUpdateContentId}
               onToggleActionItem={handleToggleActionItem}
               onAddActionItem={handleAddActionItem}
               onUpdateTaskStatus={handleUpdateTaskStatus}
@@ -2599,6 +2767,64 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
             }}
           />
         </>
+      )}
+
+      {/* Send Back to Idea Bank Modal (Lossless default + optional Script/Drive delete) */}
+      <DemoteToIdeaModal
+        isOpen={Boolean(demotingRow)}
+        row={demotingRow}
+        onClose={() => setDemotingRow(null)}
+        onDemoted={() => {
+          setDemotingRow(null);
+          removeSessionCache("tracker", true);
+          invalidateDashboardCache();
+          void fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
+        }}
+      />
+
+      {/* Inline Pick from Idea Bank for Open Slots */}
+      <PickIdeaPopover
+        isOpen={Boolean(pickIdeaRow)}
+        slotRow={pickIdeaRow}
+        contentTypeId={pickIdeaRow?.series_id || activeContentType?.id || ""}
+        contentSeriesName={pickIdeaRow?.series_name || activeContentType?.name}
+        onClose={() => setPickIdeaRow(null)}
+        onPicked={() => {
+          setPickIdeaRow(null);
+          removeSessionCache("tracker", true);
+          invalidateDashboardCache();
+          void fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
+        }}
+      />
+
+      {/* Floating 7s Undo Toast after Reorder / Move & Push Down / Swap / Insert Open Gap */}
+      {undoToast && (
+        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[90] px-4 py-2.5 rounded-2xl glass-floating border border-primary/45 shadow-2xl flex items-center gap-3 text-xs font-mono max-w-[92vw] animate-in fade-in slide-in-from-bottom-2 duration-150">
+          <span className="text-foreground font-medium truncate">
+            {undoToast.message}
+          </span>
+          <button
+            type="button"
+            disabled={isUndoing}
+            onClick={() => void handleUndoReorder()}
+            className="px-2.5 py-1 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 font-bold flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            {isUndoing ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <RotateCcw className="w-3 h-3" />
+            )}
+            <span>Undo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setUndoToast(null)}
+            className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
+            aria-label="Dismiss toast"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
       {/* Double Confirmation Modal before deleting a Preset Saved View */}

@@ -29,12 +29,75 @@ export async function POST(req: NextRequest) {
 
     const [sourceItem, targetItem] = await Promise.all([
       isSourceRealDbId
-        ? prisma.contentItem.findUnique({ where: { id: source_item_id } })
+        ? prisma.contentItem.findUnique({
+            where: { id: source_item_id },
+            include: {
+              task_instances: true,
+              content_type: { include: { workflow_tasks: true } },
+            },
+          })
         : Promise.resolve(null),
       isTargetRealDbId
-        ? prisma.contentItem.findUnique({ where: { id: target_item_id } })
+        ? prisma.contentItem.findUnique({
+            where: { id: target_item_id },
+            include: {
+              task_instances: true,
+              content_type: { include: { workflow_tasks: true } },
+            },
+          })
         : Promise.resolve(null),
     ]);
+
+    const checkLocked = (item: typeof sourceItem): string | null => {
+      if (!item) return null;
+      if (item.is_manual_publish_date) {
+        return `"${item.title || item.unique_content_id || "Video"}" is pinned to a manual date and cannot be swapped.`;
+      }
+      const visibleTasks = (item.content_type?.workflow_tasks || []).filter(
+        (wt) => !wt.is_hidden
+      );
+      const publishInst = item.task_instances.find(
+        (ti) => ti.task_name.toLowerCase() === "publish"
+      );
+      if (publishInst?.status === "done") {
+        return `"${item.title || item.unique_content_id || "Video"}" is already published and cannot be swapped.`;
+      }
+      if (item.publish_date && visibleTasks.length > 0) {
+        const prior = visibleTasks.filter(
+          (wt) => wt.task_name.toLowerCase() !== "publish"
+        );
+        const allDone =
+          prior.length > 0 &&
+          prior.every((wt) => {
+            const k = wt.task_name.toLowerCase();
+            if (k === "ideation") return Boolean(item.title && item.unique_content_id);
+            return (
+              item.task_instances.find((ti) => ti.task_name.toLowerCase() === k)
+                ?.status === "done"
+            );
+          });
+        const now = new Date();
+        const todayKey = new Date(
+          Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0)
+        )
+          .toISOString()
+          .split("T")[0];
+        const pubKey = new Date(item.publish_date).toISOString().split("T")[0];
+        if (allDone && todayKey >= pubKey) {
+          return `"${item.title || item.unique_content_id || "Video"}" is already published and cannot be swapped.`;
+        }
+      }
+      return null;
+    };
+
+    const srcLockErr = checkLocked(sourceItem);
+    if (srcLockErr) {
+      return NextResponse.json({ error: srcLockErr }, { status: 400 });
+    }
+    const tgtLockErr = checkLocked(targetItem);
+    if (tgtLockErr) {
+      return NextResponse.json({ error: tgtLockErr }, { status: 400 });
+    }
 
     if (sourceItem && targetItem) {
       if (sourceItem.content_type_id !== targetItem.content_type_id) {
@@ -43,6 +106,27 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
+
+      const undo_snapshot = [
+        ...(sourceItem.publish_date
+          ? [
+              {
+                id: sourceItem.id,
+                publish_date: sourceItem.publish_date.toISOString(),
+                is_manual_publish_date: Boolean(sourceItem.is_manual_publish_date),
+              },
+            ]
+          : []),
+        ...(targetItem.publish_date
+          ? [
+              {
+                id: targetItem.id,
+                publish_date: targetItem.publish_date.toISOString(),
+                is_manual_publish_date: Boolean(targetItem.is_manual_publish_date),
+              },
+            ]
+          : []),
+      ];
 
       // Swap publish dates and preserve each slot's manual-date flag on the date slot
       const sourceDate = sourceItem.publish_date;
@@ -63,7 +147,8 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: "Swapped video contents between slots successfully",
+        message: "Swapped video contents between slots",
+        undo_snapshot,
       });
     }
 
@@ -76,6 +161,16 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const undo_snapshot = sourceItem.publish_date
+        ? [
+            {
+              id: sourceItem.id,
+              publish_date: sourceItem.publish_date.toISOString(),
+              is_manual_publish_date: Boolean(sourceItem.is_manual_publish_date),
+            },
+          ]
+        : [];
+
       const updated = await prisma.contentItem.update({
         where: { id: sourceItem.id },
         data: {
@@ -86,8 +181,9 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: "Moved video item to empty slot successfully",
+        message: "Moved video to open slot",
         item: updated,
+        undo_snapshot,
       });
     }
 
@@ -99,6 +195,16 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const undo_snapshot = targetItem.publish_date
+        ? [
+            {
+              id: targetItem.id,
+              publish_date: targetItem.publish_date.toISOString(),
+              is_manual_publish_date: Boolean(targetItem.is_manual_publish_date),
+            },
+          ]
+        : [];
+
       const updated = await prisma.contentItem.update({
         where: { id: targetItem.id },
         data: {
@@ -109,8 +215,9 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: "Moved video item to empty slot successfully",
+        message: "Moved video to open slot",
         item: updated,
+        undo_snapshot,
       });
     }
 

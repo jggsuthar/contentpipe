@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowRight, CheckCircle2, Sparkles, Archive, PlusCircle } from "lucide-react";
 import { RadarTabKey } from "./production-pulse-strip";
 import { StageUrgency, UrgencyBadge } from "./urgency-badge";
+import { ContentIdBadge } from "@/components/shared/content-id-badge";
 
 export interface AttentionRegisterRow {
   id: string;
@@ -217,9 +218,13 @@ export function FocusRadarTable({
                   {/* Line 1: Content ID + Brand • Series + Stage Urgency */}
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/25 shrink-0">
-                        {row.uniqueContentId || "Slot"}
-                      </span>
+                      {row.uniqueContentId ? (
+                        <ContentIdBadge contentId={row.uniqueContentId} size="xs" className="shrink-0" />
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/25 shrink-0">
+                          Slot
+                        </span>
+                      )}
                       <span className="inline-flex items-center gap-1 text-[10px] font-mono text-muted-foreground min-w-0 truncate">
                         {row.brandName && (
                           <>
@@ -406,9 +411,13 @@ export function FocusRadarTable({
                     {/* ID, Brand/Series, Title */}
                     <td className="py-2.5 pr-3 max-w-[340px]">
                       <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/25 shrink-0">
-                          {row.uniqueContentId || "Slot"}
-                        </span>
+                        {row.uniqueContentId ? (
+                          <ContentIdBadge contentId={row.uniqueContentId} size="xs" className="shrink-0" />
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/25 shrink-0">
+                            Slot
+                          </span>
+                        )}
                         <span className="inline-flex items-center gap-1 text-[10px] font-mono text-muted-foreground">
                           {row.brandName && (
                             <>

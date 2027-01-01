@@ -10,6 +10,10 @@ import { RawFootageSection } from "@/components/content/raw-footage-section";
 import { VideoReviewPlayer } from "@/components/content/video-review-player";
 import { IterationUploaderModal } from "@/components/content/iteration-uploader-modal";
 import { DriveFolders, RawAssetItem, DbSubmission } from "@/types/database";
+import {
+  removeSessionCache,
+  invalidateDashboardCache,
+} from "@/lib/session-cache";
 
 export default function ContentHubPage({
   params,
@@ -275,6 +279,14 @@ export default function ContentHubPage({
             contentItem={contentItem}
             driveFolders={driveFolders}
             isCreator={userPermissions.isCreator}
+            onContentIdUpdated={(newId) => {
+              setContentItem((prev: any) =>
+                prev ? { ...prev, unique_content_id: newId } : prev
+              );
+              removeSessionCache("tracker", true);
+              invalidateDashboardCache();
+              router.replace(`/content/${encodeURIComponent(newId)}`);
+            }}
           />
 
           {/* Main Body */}

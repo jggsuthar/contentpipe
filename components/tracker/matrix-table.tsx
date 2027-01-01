@@ -10,6 +10,10 @@ import {
   FileText,
   Video,
   ArrowLeftRight,
+  ChevronUp,
+  MoreHorizontal,
+  ArrowUpDown,
+  Lightbulb,
   ListTodo,
   Plus,
   Check,
@@ -35,6 +39,7 @@ import {
 import { CustomActionItem, TaskStatus } from "@/types/database";
 import { resolveTaskColorHex } from "@/lib/task-colors";
 import { SeriesIcon } from "@/components/series-icon";
+import { ContentIdBadge } from "@/components/shared/content-id-badge";
 import { MatrixColumnHeader } from "@/components/tracker/matrix-column-header";
 import {
   UnifiedWorkflowTask,
@@ -153,6 +158,12 @@ interface MatrixTableProps {
   indexPermissions?: any;
   onUpdateTitle: (row: MatrixRowItem, newTitle: string) => Promise<void>;
   onSwapSlots: (sourceRow: MatrixRowItem, targetRow: MatrixRowItem) => Promise<void>;
+  onNudgeSlot?: (row: MatrixRowItem, direction: "up" | "down") => Promise<void>;
+  onMovePushDown?: (sourceRow: MatrixRowItem, targetRow: MatrixRowItem) => Promise<void>;
+  onInsertOpenGap?: (row: MatrixRowItem) => Promise<void>;
+  onDemoteToIdeaBank?: (row: MatrixRowItem) => void;
+  onPickIdeaForSlot?: (row: MatrixRowItem) => void;
+  onUpdateContentId?: (itemId: string, newId: string) => void;
   onToggleActionItem: (itemId: string, actionItemId: string) => Promise<void>;
   onAddActionItem: (itemId: string, text: string) => Promise<void>;
   onUpdateTaskStatus?: (
@@ -191,6 +202,12 @@ export function MatrixTable({
   indexPermissions,
   onUpdateTitle,
   onSwapSlots,
+  onNudgeSlot,
+  onMovePushDown,
+  onInsertOpenGap,
+  onDemoteToIdeaBank,
+  onPickIdeaForSlot,
+  onUpdateContentId,
   onToggleActionItem,
   onAddActionItem,
   onUpdateTaskStatus,
@@ -205,21 +222,39 @@ export function MatrixTable({
   const [titleDraft, setTitleDraft] = useState("");
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
 
-  // Swapping states
-  const [selectedForSwap, setSelectedForSwap] = useState<MatrixRowItem | null>(null);
+  // Slot Reorder / Target-Picking & Portal Menu States
+  const [slotPickMode, setSlotPickMode] = useState<{
+    mode: "move_push_down" | "swap";
+    sourceRow: MatrixRowItem;
+  } | null>(null);
+  const selectedForSwap = slotPickMode?.sourceRow ?? null;
   const [recentlySwappedIds, setRecentlySwappedIds] = useState<string[]>([]);
   const swapFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [slotMenu, setSlotMenu] = useState<{
+    row: MatrixRowItem;
+    top: number;
+    left: number;
+    openUpward: boolean;
+  } | null>(null);
 
   useEffect(() => {
-    if (!selectedForSwap) return;
+    if (!slotPickMode && !slotMenu) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setSelectedForSwap(null);
+        setSlotPickMode(null);
+        setSlotMenu(null);
       }
     };
+    const handleOutside = () => setSlotMenu(null);
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedForSwap]);
+    window.addEventListener("click", handleOutside);
+    window.addEventListener("scroll", handleOutside, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("click", handleOutside);
+      window.removeEventListener("scroll", handleOutside, true);
+    };
+  }, [slotPickMode, slotMenu]);
 
   useEffect(() => {
     return () => {
@@ -424,6 +459,38 @@ export function MatrixTable({
     }
   };
 
+  const isRowReorderLocked = (row: MatrixRowItem): { locked: boolean; reason: string; isPublished: boolean } => {
+    if (row.is_archived) {
+      return { locked: true, reason: "Archived items cannot be reordered", isPublished: false };
+    }
+    const pubIdx = visibleWorkflowTasks.findIndex(
+      (t) => t.task_name.toLowerCase() === "publish"
+    );
+    let isPublished = false;
+    if (pubIdx >= 0 && getRowHasStage(row, "publish")) {
+      const { lastDoneIndex, lastDoneColorHex } = computeRowLastDone(row);
+      const st = evaluateStageState(
+        row,
+        visibleWorkflowTasks[pubIdx],
+        pubIdx,
+        lastDoneIndex,
+        lastDoneColorHex
+      );
+      isPublished = Boolean(st.isPublishDone);
+    }
+    if (isPublished) {
+      return { locked: true, reason: "Published videos cannot be reordered", isPublished: true };
+    }
+    if (row.is_manual_publish_date) {
+      return {
+        locked: true,
+        reason: "Manually-pinned date — change date or run Organize Dates to return to cadence",
+        isPublished: false,
+      };
+    }
+    return { locked: false, reason: "", isPublished: false };
+  };
+
   const getSwapRowState = (row: MatrixRowItem) => {
     const isSelectedSwap = selectedForSwap?.id === row.id;
     const isSameSeries =
@@ -432,6 +499,7 @@ export function MatrixTable({
       selectedForSwap.series_id === row.series_id;
     const isSameArchiveBucket =
       !selectedForSwap || Boolean(selectedForSwap.is_archived) === Boolean(row.is_archived);
+    const lockInfo = isRowReorderLocked(row);
     const isBothEmptySlots =
       Boolean(selectedForSwap) &&
       !isSelectedSwap &&
@@ -442,7 +510,7 @@ export function MatrixTable({
     const isSwapIncompatible =
       Boolean(selectedForSwap) &&
       !isSelectedSwap &&
-      (!isSameSeries || !isSameArchiveBucket || isBothEmptySlots);
+      (!isSameSeries || !isSameArchiveBucket || isBothEmptySlots || lockInfo.locked);
     const isSwapTargetCandidate =
       Boolean(selectedForSwap) && !isSelectedSwap && !isSwapIncompatible;
     const isRecentlySwapped = recentlySwappedIds.includes(row.id);
@@ -452,46 +520,69 @@ export function MatrixTable({
       isSwapIncompatible,
       isSwapTargetCandidate,
       isRecentlySwapped,
+      isLocked: lockInfo.locked,
+      lockReason: lockInfo.reason,
+      isPublished: lockInfo.isPublished,
     };
   };
 
-  const handleSwapClick = (row: MatrixRowItem) => {
-    if (!selectedForSwap) {
-      setValidationError(null);
-      setSelectedForSwap(row);
-      return;
-    }
+  const handleOpenSlotMenu = (e: React.MouseEvent<HTMLButtonElement>, row: MatrixRowItem) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const menuHeight = 200;
+    const openUpward = window.innerHeight - rect.bottom < menuHeight && rect.top > menuHeight;
+    setSlotMenu((prev) =>
+      prev?.row.id === row.id
+        ? null
+        : {
+            row,
+            top: openUpward ? rect.top - 6 : rect.bottom + 6,
+            left: Math.max(8, Math.min(rect.left, window.innerWidth - 228)),
+            openUpward,
+          }
+    );
+  };
 
-    if (selectedForSwap.id === row.id) {
-      setSelectedForSwap(null);
+  const handleSlotPickTarget = (row: MatrixRowItem) => {
+    if (!slotPickMode) return;
+    const { mode, sourceRow } = slotPickMode;
+
+    if (sourceRow.id === row.id) {
+      setSlotPickMode(null);
       return;
     }
 
     if (
-      selectedForSwap.series_id &&
+      sourceRow.series_id &&
       row.series_id &&
-      selectedForSwap.series_id !== row.series_id
+      sourceRow.series_id !== row.series_id
     ) {
       setValidationError(
-        `Swap is restricted to slots within the same Content Series (${selectedForSwap.series_name || "Selected"} vs ${row.series_name || "Target"}).`
+        `Action is restricted to slots within the same Content Series (${sourceRow.series_name || "Selected"} vs ${row.series_name || "Target"}).`
       );
-      setSelectedForSwap(null);
+      setSlotPickMode(null);
       return;
     }
 
-    if (Boolean(selectedForSwap.is_archived) !== Boolean(row.is_archived)) {
-      setValidationError("Cannot swap an active slot with an archived item.");
-      setSelectedForSwap(null);
+    if (Boolean(sourceRow.is_archived) !== Boolean(row.is_archived)) {
+      setValidationError("Cannot reorder an active slot with an archived item.");
+      setSlotPickMode(null);
       return;
     }
 
-    const source = selectedForSwap;
-    setSelectedForSwap(null);
+    const lockInfo = isRowReorderLocked(row);
+    if (lockInfo.locked) {
+      setValidationError(lockInfo.reason);
+      setSlotPickMode(null);
+      return;
+    }
 
-    const srcDateKey = new Date(source.publish_date).toISOString().split("T")[0];
+    setSlotPickMode(null);
+
+    const srcDateKey = new Date(sourceRow.publish_date).toISOString().split("T")[0];
     const tgtDateKey = new Date(row.publish_date).toISOString().split("T")[0];
-    const flashIds = [source.id, row.id];
-    if (source.series_id) flashIds.push(`placeholder_${source.series_id}_${tgtDateKey}`);
+    const flashIds = [sourceRow.id, row.id];
+    if (sourceRow.series_id) flashIds.push(`placeholder_${sourceRow.series_id}_${tgtDateKey}`);
     if (row.series_id) flashIds.push(`placeholder_${row.series_id}_${srcDateKey}`);
 
     setRecentlySwappedIds(flashIds);
@@ -500,7 +591,25 @@ export function MatrixTable({
       setRecentlySwappedIds([]);
     }, 900);
 
-    void onSwapSlots(source, row);
+    if (mode === "move_push_down" && onMovePushDown) {
+      void onMovePushDown(sourceRow, row);
+    } else {
+      void onSwapSlots(sourceRow, row);
+    }
+  };
+
+  const handleSwapClick = (row: MatrixRowItem) => {
+    if (!slotPickMode) {
+      const lockInfo = isRowReorderLocked(row);
+      if (lockInfo.locked) {
+        setValidationError(lockInfo.reason);
+        return;
+      }
+      setValidationError(null);
+      setSlotPickMode({ mode: "swap", sourceRow: row });
+      return;
+    }
+    handleSlotPickTarget(row);
   };
 
   const handleCreateActionItem = async (row: MatrixRowItem) => {
@@ -1066,6 +1175,34 @@ export function MatrixTable({
     return groupUnifiedRows(displayedRows, groupBy, getRowBottleneckStage);
   }, [displayedRows, groupBy, visibleWorkflowTasks]);
 
+  // Per-series movable slot boundaries (sorted chronologically) for ▲ / ▼ arrows
+  const movableBoundsById = useMemo(() => {
+    const bySeries = new Map<string, MatrixRowItem[]>();
+    for (const r of rows) {
+      if (r.is_archived) continue;
+      const lock = isRowReorderLocked(r);
+      if (lock.locked) continue;
+      const sid = r.series_id || contentTypeId;
+      const list = bySeries.get(sid) || [];
+      list.push(r);
+      bySeries.set(sid, list);
+    }
+    const map = new Map<string, { canUp: boolean; canDown: boolean }>();
+    for (const list of bySeries.values()) {
+      list.sort(
+        (a, b) =>
+          new Date(a.publish_date).getTime() - new Date(b.publish_date).getTime()
+      );
+      list.forEach((item, idx) => {
+        map.set(item.id, {
+          canUp: idx > 0,
+          canDown: idx < list.length - 1,
+        });
+      });
+    }
+    return map;
+  }, [rows, contentTypeId, visibleWorkflowTasks]);
+
   const toggleSeriesFilter = (seriesId: string) => {
     setColumnFilters((prev) => {
       const exists = prev.seriesIds.includes(seriesId);
@@ -1317,22 +1454,37 @@ export function MatrixTable({
 
   return (
     <div className="w-full card-theme rounded-2xl">
-      {/* Desktop Swap Mode Banner (only shown while actively selecting a swap target) */}
-      {selectedForSwap && (
+      {/* Desktop Target-Picking Banner (Swap or Move & Push Down) */}
+      {slotPickMode && (
         <div className="hidden md:flex sticky top-0 z-30 bg-primary/15 border-b border-primary/35 px-4 py-2 items-center justify-between text-xs font-mono backdrop-blur-xs">
           <div className="flex items-center gap-2">
-            <ArrowLeftRight className="w-3.5 h-3.5 text-primary animate-pulse" />
+            {slotPickMode.mode === "move_push_down" ? (
+              <ArrowUpDown className="w-3.5 h-3.5 text-primary animate-pulse" />
+            ) : (
+              <ArrowLeftRight className="w-3.5 h-3.5 text-primary animate-pulse" />
+            )}
             <span>
-              Swapping{" "}
+              {slotPickMode.mode === "move_push_down"
+                ? "Move & Push Down: "
+                : "Swapping "}
               <strong className="text-primary">
-                {selectedForSwap.title || selectedForSwap.unique_content_id || "Open Slot"}
+                {slotPickMode.sourceRow.title ||
+                  slotPickMode.sourceRow.unique_content_id ||
+                  "Open Slot"}
               </strong>
-              {selectedForSwap.series_name ? ` (${selectedForSwap.series_name})` : ""} — click a highlighted Swap button to move instantly, or press Esc
+              {slotPickMode.sourceRow.series_name
+                ? ` (${slotPickMode.sourceRow.series_name})`
+                : ""}{" "}
+              — click a highlighted target slot{" "}
+              {slotPickMode.mode === "move_push_down"
+                ? "to insert & ripple others down"
+                : "to swap"}
+              , or press Esc
             </span>
           </div>
           <button
             type="button"
-            onClick={() => setSelectedForSwap(null)}
+            onClick={() => setSlotPickMode(null)}
             className="px-2.5 py-0.5 rounded-lg bg-background/80 border border-border text-[11px] font-semibold hover:bg-muted cursor-pointer"
           >
             Cancel (Esc)
@@ -1359,14 +1511,18 @@ export function MatrixTable({
       {/* Mobile Card Register View (default on < md when mobileViewMode === "cards") */}
       {mobileViewMode === "cards" && (
         <div className="md:hidden p-2 space-y-2.5">
-          {selectedForSwap && (
+          {slotPickMode && (
             <div className="sticky top-2 z-20 px-3 py-2 rounded-xl bg-primary/15 border border-primary/40 backdrop-blur-md flex items-center justify-between gap-2 text-xs">
               <span className="font-mono font-semibold text-foreground truncate">
-                Swapping <strong className="text-primary">{selectedForSwap.unique_content_id || "Open Slot"}</strong> — tap Swap on target
+                {slotPickMode.mode === "move_push_down" ? "Moving" : "Swapping"}{" "}
+                <strong className="text-primary">
+                  {slotPickMode.sourceRow.unique_content_id || "Open Slot"}
+                </strong>{" "}
+                — tap target slot
               </span>
               <button
                 type="button"
-                onClick={() => setSelectedForSwap(null)}
+                onClick={() => setSlotPickMode(null)}
                 className="px-2 py-1 rounded-lg bg-background/80 border border-border text-[11px] font-semibold shrink-0 cursor-pointer"
               >
                 Cancel
@@ -1453,9 +1609,15 @@ export function MatrixTable({
                       </span>
                     )}
                     {row.unique_content_id ? (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/25 shrink-0">
-                        {row.unique_content_id}
-                      </span>
+                      <ContentIdBadge
+                        contentId={row.unique_content_id}
+                        itemId={row.id}
+                        itemTitle={row.title}
+                        canEdit={rowCreator && !isEmptyPlaceholder}
+                        size="xs"
+                        className="shrink-0 rounded-full"
+                        onIdUpdated={(newId) => onUpdateContentId?.(row.id, newId)}
+                      />
                     ) : (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border border-dashed border-amber-500/50 text-amber-400 bg-amber-500/10 shrink-0">
                         Open Slot
@@ -1501,34 +1663,76 @@ export function MatrixTable({
                     )}
                   </div>
 
-                  {/* Right Quick Icons: Swap, Archive/Restore, Delete */}
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isSwapIncompatible}
-                      onClick={() => handleSwapClick(row)}
-                      className={`p-1.5 rounded-lg transition-all ${
-                        isSwapIncompatible
-                          ? "opacity-25 cursor-not-allowed text-muted-foreground"
-                          : isSelectedSwap
-                          ? "bg-primary text-primary-foreground shadow-xs cursor-pointer"
-                          : isSwapTargetCandidate
-                          ? "bg-primary/12 text-primary ring-1 ring-primary/45 hover:bg-primary hover:text-primary-foreground cursor-pointer"
-                          : "text-muted-foreground hover:text-foreground hover:bg-muted/70 cursor-pointer"
-                      }`}
-                      aria-label="Swap slot"
-                      title={
-                        isSwapIncompatible
-                          ? "Incompatible slot for swapping"
-                          : isSelectedSwap
-                          ? "Cancel swap"
-                          : isSwapTargetCandidate
-                          ? `Swap with ${selectedForSwap?.title || selectedForSwap?.unique_content_id || "selected slot"}`
-                          : "Swap slot"
-                      }
-                    >
-                      <ArrowLeftRight className="w-3.5 h-3.5" />
-                    </button>
+                  {/* Right Quick Icons: ▲/▼ Nudge, ⋯ Slot Menu, Archive/Restore, Delete */}
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {slotPickMode ? (
+                      <button
+                        type="button"
+                        disabled={isSwapIncompatible}
+                        onClick={() => handleSlotPickTarget(row)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold transition-all ${
+                          isSwapIncompatible
+                            ? "opacity-25 cursor-not-allowed text-muted-foreground"
+                            : isSelectedSwap
+                            ? "bg-primary text-primary-foreground cursor-pointer"
+                            : "bg-primary/15 text-primary border border-primary/40 hover:bg-primary hover:text-primary-foreground cursor-pointer"
+                        }`}
+                      >
+                        {isSelectedSwap
+                          ? "Cancel"
+                          : slotPickMode.mode === "move_push_down"
+                          ? "Insert Here"
+                          : "Swap Here"}
+                      </button>
+                    ) : (
+                      <>
+                        {(() => {
+                          const lock = isRowReorderLocked(row);
+                          const bounds = movableBoundsById.get(row.id) || {
+                            canUp: false,
+                            canDown: false,
+                          };
+                          const disabledBase = lock.locked || isEmptyPlaceholder;
+                          return (
+                            <>
+                              {onNudgeSlot && !row.is_archived && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={disabledBase || !bounds.canUp}
+                                    onClick={() => void onNudgeSlot(row, "up")}
+                                    className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/70 disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
+                                    title={disabledBase ? lock.reason || "Empty slot" : "Move up 1 cadence slot"}
+                                    aria-label="Move up 1 slot"
+                                  >
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={disabledBase || !bounds.canDown}
+                                    onClick={() => void onNudgeSlot(row, "down")}
+                                    className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/70 disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
+                                    title={disabledBase ? lock.reason || "Empty slot" : "Move down 1 cadence slot"}
+                                    aria-label="Move down 1 slot"
+                                  >
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => handleOpenSlotMenu(e, row)}
+                                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/70 cursor-pointer"
+                                aria-label="Slot actions menu"
+                                title="More slot actions"
+                              >
+                                <MoreHorizontal className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          );
+                        })()}
+                      </>
+                    )}
 
                     {row.is_archived ? (
                       (rowCreator || rowPerms?.archive === "edit") && (
@@ -1896,8 +2100,8 @@ export function MatrixTable({
         <table className="w-full min-w-max text-left border-separate border-spacing-0 text-xs">
           <thead>
             <tr className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
-              <th className="sticky top-0 z-20 py-3 px-2 md:px-3 w-12 md:w-14 text-center bg-popover/95 backdrop-blur-md border-b border-border shadow-xs">
-                Swap
+              <th className="sticky top-0 z-20 py-3 px-2 w-20 text-center bg-popover/95 backdrop-blur-md border-b border-border shadow-xs">
+                Order
               </th>
               <th className="sticky top-0 z-20 py-3 px-2 md:px-3 w-20 md:w-28 bg-popover/95 backdrop-blur-md border-b border-border shadow-xs">
                 <MatrixColumnHeader
@@ -2092,42 +2296,114 @@ export function MatrixTable({
                       : "hover:bg-muted/20"
                   }`}
                 >
-                  {/* Column 1: Swap Button */}
-                  <td className="py-2.5 px-3 text-center">
-                    <button
-                      type="button"
-                      disabled={isSwapIncompatible}
-                      onClick={() => handleSwapClick(row)}
-                      className={`p-1.5 rounded transition-all ${
-                        isSwapIncompatible
-                          ? "opacity-25 cursor-not-allowed text-muted-foreground"
-                          : isSelectedSwap
-                          ? "bg-primary text-primary-foreground font-bold shadow-sm cursor-pointer"
-                          : isSwapTargetCandidate
-                          ? "bg-primary/12 text-primary ring-1 ring-primary/45 hover:bg-primary hover:text-primary-foreground shadow-xs cursor-pointer"
-                          : "text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
-                      }`}
-                      title={
-                        isSwapIncompatible
-                          ? "Incompatible slot for swapping"
-                          : selectedForSwap
-                          ? isSelectedSwap
-                            ? "Cancel swap (Esc)"
-                            : `Swap with ${selectedForSwap.title || selectedForSwap.unique_content_id || "selected slot"}`
-                          : "Select slot to move / swap"
-                      }
-                    >
-                      <ArrowLeftRight className="w-3.5 h-3.5" />
-                    </button>
+                  {/* Column 1: Frozen-Date Order Controls (▲ / ▼ + ⋯ Slot Menu) */}
+                  <td className="py-2 px-1.5 text-center whitespace-nowrap">
+                    {slotPickMode ? (
+                      <button
+                        type="button"
+                        disabled={isSwapIncompatible}
+                        onClick={() => handleSlotPickTarget(row)}
+                        className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-all ${
+                          isSwapIncompatible
+                            ? "opacity-25 cursor-not-allowed text-muted-foreground"
+                            : isSelectedSwap
+                            ? "bg-primary text-primary-foreground cursor-pointer"
+                            : "bg-primary/15 text-primary ring-1 ring-primary/45 hover:bg-primary hover:text-primary-foreground cursor-pointer"
+                        }`}
+                        title={
+                          isSwapIncompatible
+                            ? "Locked or incompatible target slot"
+                            : isSelectedSwap
+                            ? "Cancel (Esc)"
+                            : slotPickMode.mode === "move_push_down"
+                            ? "Insert here & push others down"
+                            : "Swap with selected slot"
+                        }
+                      >
+                        {isSelectedSwap
+                          ? "Cancel"
+                          : slotPickMode.mode === "move_push_down"
+                          ? "Insert"
+                          : "Swap"}
+                      </button>
+                    ) : (() => {
+                      const lock = isRowReorderLocked(row);
+                      const bounds = movableBoundsById.get(row.id) || {
+                        canUp: false,
+                        canDown: false,
+                      };
+                      const nudgeDisabled =
+                        lock.locked || isEmptyPlaceholder || !onNudgeSlot;
+                      return (
+                        <div className="inline-flex items-center gap-0.5">
+                          <div className="flex flex-col leading-none">
+                            <button
+                              type="button"
+                              disabled={nudgeDisabled || !bounds.canUp}
+                              onClick={() => onNudgeSlot && void onNudgeSlot(row, "up")}
+                              className="p-0.5 rounded text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                              title={
+                                lock.locked
+                                  ? lock.reason
+                                  : isEmptyPlaceholder
+                                  ? "Open slot"
+                                  : !bounds.canUp
+                                  ? "Already at top slot in series"
+                                  : "Move video up 1 cadence slot"
+                              }
+                              aria-label="Move up 1 slot"
+                            >
+                              <ChevronUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={nudgeDisabled || !bounds.canDown}
+                              onClick={() => onNudgeSlot && void onNudgeSlot(row, "down")}
+                              className="p-0.5 rounded text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                              title={
+                                lock.locked
+                                  ? lock.reason
+                                  : isEmptyPlaceholder
+                                  ? "Open slot"
+                                  : !bounds.canDown
+                                  ? "Already at bottom slot in series"
+                                  : "Move video down 1 cadence slot"
+                              }
+                              aria-label="Move down 1 slot"
+                            >
+                              <ChevronDown className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => handleOpenSlotMenu(e, row)}
+                            className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer transition-colors"
+                            title={
+                              lock.locked
+                                ? `${lock.reason} (click for options)`
+                                : "Slot actions (Move & Push Down, Swap, Gap, Idea Bank)"
+                            }
+                            aria-label="Slot actions"
+                          >
+                            <MoreHorizontal className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </td>
 
-                  {/* Column 2: Unique Content ID */}
+                  {/* Column 2: Unique Content ID (1-click copy + Creator hold-to-edit) */}
                   <td className="py-2.5 px-3 font-mono font-bold text-xs">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {row.unique_content_id ? (
-                        <span className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
-                          {row.unique_content_id}
-                        </span>
+                        <ContentIdBadge
+                          contentId={row.unique_content_id}
+                          itemId={row.id}
+                          itemTitle={row.title}
+                          canEdit={rowCreator && !isEmptyPlaceholder}
+                          size="sm"
+                          onIdUpdated={(newId) => onUpdateContentId?.(row.id, newId)}
+                        />
                       ) : (
                         <span className="text-muted-foreground opacity-40 font-mono text-[11px]">
                           [Open Slot]
@@ -2202,7 +2478,22 @@ export function MatrixTable({
                           <span className="truncate">
                             {row.title || (rowTitleAccess === "edit" ? "Click to enter idea title..." : "Open placeholder slot")}
                           </span>
-                          {isSaving && <Loader2 className="w-3 h-3 animate-spin text-primary ml-2" />}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isEmptyPlaceholder && !row.is_archived && rowCreator && onPickIdeaForSlot && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onPickIdeaForSlot(row);
+                                }}
+                                className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-primary/10 text-primary border border-primary/25 hover:bg-primary hover:text-primary-foreground transition-colors cursor-pointer whitespace-nowrap"
+                                title="Pick an existing idea from Idea Bank for this date"
+                              >
+                                + Idea
+                              </button>
+                            )}
+                            {isSaving && <Loader2 className="w-3 h-3 animate-spin text-primary ml-1" />}
+                          </div>
                         </div>
 
                         {/* Saved Content Link Badge & Edit Button (Active & Archive views) */}
@@ -3540,6 +3831,114 @@ export function MatrixTable({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Portal-rendered Slot Actions Menu (⋯) — never clips inside table scroll containers */}
+      {slotMenu && typeof document !== "undefined" && createPortal(
+        (() => {
+          const mRow = slotMenu.row;
+          const mEmpty = !mRow.title;
+          const mLock = isRowReorderLocked(mRow);
+          const mCreator = getRowIsCreator(mRow);
+          return (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: "fixed",
+                top: `${slotMenu.top}px`,
+                left: `${slotMenu.left}px`,
+                transform: slotMenu.openUpward ? "translateY(-100%)" : "none",
+              }}
+              className="z-[99999] w-56 glass-floating backdrop-blur-2xl rounded-xl border border-border shadow-2xl p-1.5 text-xs font-sans space-y-0.5 animate-in fade-in duration-100"
+            >
+              {mEmpty && !mRow.is_archived && mCreator && onPickIdeaForSlot && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlotMenu(null);
+                    onPickIdeaForSlot(mRow);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg text-left flex items-center gap-2 hover:bg-primary/15 text-primary font-semibold cursor-pointer transition-colors"
+                >
+                  <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                  <span>Fill from Idea Bank...</span>
+                </button>
+              )}
+
+              {!mEmpty && (
+                <button
+                  type="button"
+                  disabled={mLock.locked}
+                  onClick={() => {
+                    setSlotMenu(null);
+                    setValidationError(null);
+                    setSlotPickMode({ mode: "move_push_down", sourceRow: mRow });
+                  }}
+                  title={mLock.locked ? mLock.reason : undefined}
+                  className="w-full px-2.5 py-2 rounded-lg text-left flex items-center gap-2 hover:bg-muted text-foreground disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5 text-primary shrink-0" />
+                  <span>Move &amp; Push Down to slot...</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={mLock.locked}
+                onClick={() => {
+                  setSlotMenu(null);
+                  setValidationError(null);
+                  setSlotPickMode({ mode: "swap", sourceRow: mRow });
+                }}
+                title={mLock.locked ? mLock.reason : undefined}
+                className="w-full px-2.5 py-2 rounded-lg text-left flex items-center gap-2 hover:bg-muted text-foreground disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                <span>Swap with slot...</span>
+              </button>
+
+              {!mEmpty && onInsertOpenGap && (
+                <button
+                  type="button"
+                  disabled={mLock.locked}
+                  onClick={() => {
+                    setSlotMenu(null);
+                    void onInsertOpenGap(mRow);
+                  }}
+                  title={mLock.locked ? mLock.reason : undefined}
+                  className="w-full px-2.5 py-2 rounded-lg text-left flex items-center gap-2 hover:bg-muted text-foreground disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Insert Open Gap here</span>
+                </button>
+              )}
+
+              {!mEmpty && !mRow.is_archived && !mLock.isPublished && mCreator && onDemoteToIdeaBank && (
+                <>
+                  <div className="my-1 border-t border-border/60" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSlotMenu(null);
+                      onDemoteToIdeaBank(mRow);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg text-left flex items-center gap-2 hover:bg-amber-500/15 text-amber-500 font-medium cursor-pointer transition-colors"
+                  >
+                    <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                    <span>Send Back to Idea Bank...</span>
+                  </button>
+                </>
+              )}
+
+              {mLock.locked && (
+                <div className="px-2.5 py-1.5 text-[10px] font-mono text-muted-foreground border-t border-border/60 mt-1">
+                  {mLock.reason}
+                </div>
+              )}
+            </div>
+          );
+        })(),
+        document.body
       )}
     </div>
   );

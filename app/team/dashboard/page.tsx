@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { ThemeSwitcher } from "@/components/theme-switcher";
 import { UrgencyBadge } from "@/components/dashboard/urgency-badge";
+import { ContentIdBadge } from "@/components/shared/content-id-badge";
 import {
   getSessionCache,
   hydrateSessionCacheFromStorage,
@@ -205,9 +206,13 @@ export default function TeamDashboardPage() {
                     >
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/25">
-                            {item.uniqueContentId || "Slot"}
-                          </span>
+                          {item.uniqueContentId ? (
+                            <ContentIdBadge contentId={item.uniqueContentId} size="xs" />
+                          ) : (
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/25">
+                              Slot
+                            </span>
+                          )}
                           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono glass-subtle text-muted-foreground max-w-[180px] truncate">
                             {item.brandName && (
                               <>
@@ -297,9 +302,13 @@ export default function TeamDashboardPage() {
                     >
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/25">
-                            {item.uniqueContentId || "Slot"}
-                          </span>
+                          {item.uniqueContentId ? (
+                            <ContentIdBadge contentId={item.uniqueContentId} size="xs" />
+                          ) : (
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/15 text-primary border border-primary/25">
+                              Slot
+                            </span>
+                          )}
                           <span className="text-xs font-bold">{item.title}</span>
                           {item.urgency && (
                             <UrgencyBadge

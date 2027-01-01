@@ -4,6 +4,7 @@ import { ThemeProvider } from "@/components/providers/theme-provider";
 import { AuthSessionProvider } from "@/components/providers/session-provider";
 import { AppHeader } from "@/components/app-header";
 import { IdeaBankFab } from "@/components/ideas/idea-bank-fab";
+import { QuickJumpPalette } from "@/components/shared/quick-jump-palette";
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -66,6 +67,7 @@ export default function RootLayout({
               {children}
             </div>
             <IdeaBankFab />
+            <QuickJumpPalette />
           </ThemeProvider>
         </AuthSessionProvider>
       </body>

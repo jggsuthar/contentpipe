@@ -14,6 +14,7 @@ import {
   GripHorizontal,
   Loader2,
 } from "lucide-react";
+import { ContentIdBadge } from "@/components/shared/content-id-badge";
 
 export interface CalendarMonthData {
   index: number;
@@ -64,6 +65,10 @@ export function PublishCalendar({
   // Start month offset for 3-month viewing window (0 to 3)
   const [startMonthIdx, setStartMonthIdx] = useState(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [selectedDateItem, setSelectedDateItem] = useState<{
+    dateStr: string;
+    item: CalendarItemData;
+  } | null>(null);
 
   // Floating Window States
   const [floatingPos, setFloatingPos] = useState({ x: 80, y: 120 });
@@ -354,7 +359,12 @@ export function PublishCalendar({
       cells.push(
         <div
           key={dateStr}
-          onClick={() => onSelectDate && onSelectDate(dateStr, contentItem)}
+          onClick={() => {
+            if (contentItem) {
+              setSelectedDateItem({ dateStr, item: contentItem });
+            }
+            if (onSelectDate) onSelectDate(dateStr, contentItem);
+          }}
           className={`h-8 border border-border flex items-center justify-center relative select-none transition-all ${cellBg} ${
             hasContent ? "cursor-pointer hover:ring-2 hover:ring-primary/80 hover:z-10" : ""
           } ${isToday ? "ring-2 ring-primary ring-inset font-bold" : ""}`}
@@ -537,6 +547,38 @@ export function PublishCalendar({
           months.map((m) => renderMonthGrid(m))
         )}
       </div>
+
+      {/* Selected Date Quick ID Strip */}
+      {selectedDateItem && (
+        <div className="px-3 py-1.5 border-t border-border bg-primary/5 flex items-center justify-between gap-2 text-[11px] font-mono">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-muted-foreground shrink-0">
+              {selectedDateItem.dateStr}
+            </span>
+            {selectedDateItem.item.content_id ? (
+              <ContentIdBadge
+                contentId={selectedDateItem.item.content_id}
+                size="xs"
+              />
+            ) : (
+              <span className="text-amber-500 text-[10px] font-semibold">
+                Open Slot
+              </span>
+            )}
+            <span className="text-foreground font-medium truncate">
+              {selectedDateItem.item.title || "Untitled"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedDateItem(null)}
+            className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
+            aria-label="Clear selected date"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
 
       {/* Legend Footer */}
       {workflowTasks.length > 0 && (

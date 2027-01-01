@@ -21,6 +21,7 @@ import {
   Rows2,
 } from "lucide-react";
 import { ScriptLifecycleStatus } from "@/types/database";
+import { ContentIdBadge } from "@/components/shared/content-id-badge";
 
 interface ScriptHeaderProps {
   contentItem: {
@@ -63,6 +64,7 @@ interface ScriptHeaderProps {
   onRedo?: () => void;
   layoutOrientation?: "vertical" | "horizontal";
   onToggleLayout?: () => void;
+  onContentIdUpdated?: (newId: string, oldId: string) => void;
 }
 
 export function ScriptHeader({
@@ -91,6 +93,7 @@ export function ScriptHeader({
   onRedo,
   layoutOrientation = "vertical",
   onToggleLayout,
+  onContentIdUpdated,
 }: ScriptHeaderProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [revisionModalOpen, setRevisionModalOpen] = useState(false);
@@ -225,9 +228,16 @@ export function ScriptHeader({
               {contentItem.unique_content_id && (
                 <>
                   <span className="opacity-50">/</span>
-                  <span className="font-bold text-primary shrink-0">
-                    {contentItem.unique_content_id}
-                  </span>
+                  <ContentIdBadge
+                    contentId={contentItem.unique_content_id}
+                    itemId={contentItem.id}
+                    itemTitle={contentItem.title}
+                    canEdit={isCreator}
+                    variant="inline"
+                    size="sm"
+                    className="shrink-0"
+                    onIdUpdated={onContentIdUpdated}
+                  />
                 </>
               )}
             </span>
@@ -273,9 +283,15 @@ export function ScriptHeader({
           {/* Mobile Compact Sub-line for ID / Brand / Series */}
           <div className="flex md:hidden items-center gap-1.5 text-[10px] font-mono text-muted-foreground pl-8 truncate">
             {contentItem.unique_content_id && (
-              <span className="px-1.5 py-0.2 rounded bg-primary/15 text-primary font-bold shrink-0">
-                {contentItem.unique_content_id}
-              </span>
+              <ContentIdBadge
+                contentId={contentItem.unique_content_id}
+                itemId={contentItem.id}
+                itemTitle={contentItem.title}
+                canEdit={isCreator}
+                size="xs"
+                className="shrink-0"
+                onIdUpdated={onContentIdUpdated}
+              />
             )}
             {contentItem.content_type?.brand?.name && (
               <span className="inline-flex items-center gap-1 truncate">

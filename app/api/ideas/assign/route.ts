@@ -2,7 +2,11 @@ import { NextRequest, NextResponse, after } from "next/server";
 import prisma from "@/lib/prisma";
 import { generateNextContentId } from "@/lib/id-generator";
 import { verifyPermission } from "@/lib/api-guard";
-import { deleteContentDriveFolder, ensureContentDriveFolders } from "@/lib/google-drive";
+import {
+  deleteContentDriveFolder,
+  ensureContentDriveFolders,
+  renameContentDriveFolder,
+} from "@/lib/google-drive";
 import { ensureLegacyIdeasMigrated } from "@/lib/idea-migration";
 import { generateFuturePublishDates, CadenceConfig } from "@/lib/cadence";
 import { DriveFolders } from "@/types/database";
@@ -473,10 +477,9 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 3. Lossless Idea Promotion
+    // 3. Lossless Idea Promotion — ALWAYS generate a fresh today-date per-series ID
     const now = new Date();
-    const permanentId =
-      idea.unique_content_id || (await generateNextContentId(contentType, now));
+    const permanentId = await generateNextContentId(contentType, now);
 
     const existingTaskNames = new Set(
       idea.task_instances.map((ti) => ti.task_name.toLowerCase())
@@ -535,7 +538,23 @@ export async function POST(req: NextRequest) {
       existingFolders = null;
     }
 
-    if (!existingFolders?.main_folder_id && savedItem.unique_content_id) {
+    if (existingFolders?.main_folder_id && savedItem.unique_content_id) {
+      const folderIdToRename = existingFolders.main_folder_id;
+      const targetUniqueId = savedItem.unique_content_id;
+      const targetTitle = savedItem.title || "Untitled Video";
+
+      after(async () => {
+        try {
+          await renameContentDriveFolder(
+            folderIdToRename,
+            targetUniqueId,
+            targetTitle
+          );
+        } catch (err) {
+          console.error("Background Drive folder rename error on idea assign:", err);
+        }
+      });
+    } else if (!existingFolders?.main_folder_id && savedItem.unique_content_id) {
       const targetId = savedItem.id;
       const targetUniqueId = savedItem.unique_content_id;
       const targetTitle = savedItem.title || "Untitled Video";

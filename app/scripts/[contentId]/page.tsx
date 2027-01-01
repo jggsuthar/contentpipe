@@ -22,6 +22,10 @@ import {
   exportWhiteboardPlainText,
 } from "@/lib/whiteboard-json-utils";
 import {
+  removeSessionCache,
+  invalidateDashboardCache,
+} from "@/lib/session-cache";
+import {
   DEFAULT_TELEPROMPTER_CONFIG,
   TeleprompterConfig,
   normalizeTeleprompterConfig,
@@ -786,6 +790,14 @@ export default function ScriptStudioPage({
             onRedo={handleGlobalRedo}
             layoutOrientation={layoutOrientation}
             onToggleLayout={handleToggleLayout}
+            onContentIdUpdated={(newId) => {
+              setContentItem((prev: any) =>
+                prev ? { ...prev, unique_content_id: newId } : prev
+              );
+              removeSessionCache("tracker", true);
+              invalidateDashboardCache();
+              router.replace(`/scripts/${encodeURIComponent(newId)}`);
+            }}
           />
 
           {/* Main Studio Body - Full Edge-to-Edge Utilization */}

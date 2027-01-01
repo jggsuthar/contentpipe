@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { DriveFolders } from "@/types/database";
+import { ContentIdBadge } from "@/components/shared/content-id-badge";
 
 interface ContentHeaderProps {
   contentItem: {
@@ -33,12 +34,14 @@ interface ContentHeaderProps {
   };
   driveFolders: DriveFolders;
   isCreator: boolean;
+  onContentIdUpdated?: (newId: string, oldId: string) => void;
 }
 
 export function ContentHeader({
   contentItem,
   driveFolders,
   isCreator,
+  onContentIdUpdated,
 }: ContentHeaderProps) {
   const formattedDate = contentItem.publish_date
     ? new Date(contentItem.publish_date).toLocaleDateString("en-US", {
@@ -92,9 +95,17 @@ export function ContentHeader({
                 {contentItem.unique_content_id && (
                   <>
                     <span className="opacity-50">/</span>
-                    <span className="font-bold text-primary shrink-0">
-                      {contentItem.unique_content_id}
-                    </span>
+                    <ContentIdBadge
+                      contentId={contentItem.unique_content_id}
+                      itemId={contentItem.id}
+                      itemTitle={contentItem.title}
+                      hasDriveFolder={Boolean(driveFolders.main_folder_id)}
+                      canEdit={isCreator}
+                      variant="inline"
+                      size="sm"
+                      className="shrink-0"
+                      onIdUpdated={onContentIdUpdated}
+                    />
                   </>
                 )}
               </span>

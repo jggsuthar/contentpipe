@@ -38,6 +38,7 @@ import {
   withDefaultSpokenBeatsFallback,
 } from "@/lib/teleprompter-config";
 import { useTheme } from "@/components/providers/theme-provider";
+import { ContentIdBadge } from "@/components/shared/content-id-badge";
 
 interface TeleprompterViewProps {
   rows: ScriptRowData[];
@@ -592,9 +593,18 @@ export function TeleprompterView({
                 <span className="font-bold truncate max-w-[210px] block leading-tight">
                   {videoTitle}
                 </span>
-                <span className={`text-[10px] block ${palette.muted}`}>
-                  {uniqueContentId ? `${uniqueContentId} • ` : ""}
-                  Space: Play • ↑↓: Speed • H: Hide HUD
+                <span className={`text-[10px] inline-flex items-center gap-1 flex-wrap ${palette.muted}`}>
+                  {uniqueContentId && (
+                    <>
+                      <ContentIdBadge
+                        contentId={uniqueContentId}
+                        variant="inline"
+                        size="xs"
+                      />
+                      <span>•</span>
+                    </>
+                  )}
+                  <span>Space: Play • ↑↓: Speed • H: Hide HUD</span>
                 </span>
               </div>
             </div>

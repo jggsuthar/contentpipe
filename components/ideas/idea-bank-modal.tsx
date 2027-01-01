@@ -25,6 +25,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { AssignIdeaModal } from "@/components/ideas/assign-idea-modal";
+import { ContentIdBadge } from "@/components/shared/content-id-badge";
 
 export interface BrandOption {
   id: string;
@@ -1002,19 +1003,17 @@ export function IdeaBankModal({
                         {/* Content ID */}
                         <td className="py-2.5 px-2.5 align-middle">
                           {idea.unique_content_id ? (
-                            <button
-                              type="button"
-                              onClick={() => handleCopyId(idea.unique_content_id!)}
-                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-mono text-[11px] font-semibold bg-muted/80 border border-border text-foreground hover:border-primary/40 transition-colors cursor-pointer"
-                              title="Click to copy Content ID"
-                            >
-                              <span>{idea.unique_content_id}</span>
-                              {copiedId === idea.unique_content_id ? (
-                                <Check className="w-3 h-3 text-emerald-500" />
-                              ) : (
-                                <Copy className="w-2.5 h-2.5 opacity-45" />
-                              )}
-                            </button>
+                            <ContentIdBadge
+                              contentId={idea.unique_content_id}
+                              itemId={idea.id}
+                              itemTitle={idea.title}
+                              hasDriveFolder={idea.has_content}
+                              canEdit={true}
+                              size="sm"
+                              onIdUpdated={(newId) =>
+                                onIdeaUpdated({ ...idea, unique_content_id: newId })
+                              }
+                            />
                           ) : (
                             <span className="text-[11px] font-mono text-muted-foreground">—</span>
                           )}

@@ -106,6 +106,49 @@ export async function deleteContentDriveFolder(folderId: string): Promise<boolea
   }
 }
 
+/**
+ * Renames a content project folder in Google Drive to `${newContentId} - ${title}`.
+ * Gracefully skips mock IDs and 404s so DB mutations are never blocked.
+ */
+export async function renameContentDriveFolder(
+  folderId: string,
+  newContentId: string,
+  title: string
+): Promise<boolean> {
+  if (
+    !folderId ||
+    folderId.startsWith("drive_mock") ||
+    folderId.startsWith("drive_err") ||
+    folderId.startsWith("mock_")
+  ) {
+    return true;
+  }
+
+  const drive = await getCreatorDriveClient();
+  if (!drive) return true;
+
+  const folderTitle = `${newContentId || "PROJ"} - ${title || "Untitled"}`.replace(
+    /[\/\\:*?"<>|]/g,
+    "_"
+  );
+
+  try {
+    await drive.files.update({
+      fileId: folderId,
+      requestBody: { name: folderTitle },
+      supportsAllDrives: true,
+      fields: "id, name",
+    });
+    return true;
+  } catch (err: any) {
+    if (err?.code === 404 || err?.status === 404) {
+      return true;
+    }
+    console.error(`Failed to rename Google Drive folder ${folderId}:`, err);
+    return false;
+  }
+}
+
 // Global in-flight operations map to prevent concurrent race conditions
 const inFlightDriveFolderOperations = new Map<string, Promise<DriveFolders>>();
 

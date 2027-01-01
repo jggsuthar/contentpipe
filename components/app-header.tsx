@@ -17,6 +17,7 @@ import {
   LogOut,
   Shield,
   Lightbulb,
+  Search,
 } from "lucide-react";
 
 export function AppHeader() {
@@ -212,6 +213,23 @@ export function AppHeader() {
                 );
               })}
             </nav>
+
+            {/* Global Quick-Jump Trigger (Ctrl+K) */}
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(new CustomEvent("contentpipe:open-quick-jump"))
+              }
+              className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl glass-subtle border border-border/80 hover:border-primary/45 text-muted-foreground hover:text-foreground text-[11px] font-mono transition-all cursor-pointer"
+              title="Quick Jump by Content ID or Title (Ctrl+K)"
+              aria-label="Open Quick Jump search"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Quick Jump</span>
+              <kbd className="hidden sm:inline px-1 py-0.2 rounded bg-muted text-[9px] font-mono border border-border/70">
+                Ctrl K
+              </kbd>
+            </button>
 
             {/* Quick Bright/Dark Theme Toggle */}
             <ThemeSwitcher compact />
