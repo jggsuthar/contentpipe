@@ -487,10 +487,21 @@ export function buildTeleprompterTagCss(
 
     rules.push(`${scopeSelector} [data-cp-tag="${safeId}"] { ${bodyDecls.join("; ")}; }`);
 
-    // Inline *emphasis* bold inside dialogue ({}) tags
-    rules.push(
-      `${scopeSelector} [data-cp-tag-bold="${safeId}"] { font-weight: ${st.bold ? 900 : 700}; }`
-    );
+    // Inline *emphasis* bold inside dialogue ({}) tags:
+    // When the tag itself has Bold (700) enabled, lighten surrounding non-emphasized text
+    // inside spans that contain *bold* phrases to 500 so *bold* (900 + crisp stroke) pops unmistakably.
+    if (st.bold) {
+      rules.push(
+        `${scopeSelector} [data-cp-tag="${safeId}"]:has([data-cp-tag-bold="${safeId}"]) { font-weight: 500; }`
+      );
+      rules.push(
+        `${scopeSelector} [data-cp-tag-bold="${safeId}"] { font-weight: 900; -webkit-text-stroke: 0.028em currentColor; letter-spacing: -0.01em; }`
+      );
+    } else {
+      rules.push(
+        `${scopeSelector} [data-cp-tag-bold="${safeId}"] { font-weight: 800; -webkit-text-stroke: 0.02em currentColor; letter-spacing: -0.01em; }`
+      );
+    }
 
     // Teleprompter Tag Name Badge
     const badgeDecls: string[] = [
