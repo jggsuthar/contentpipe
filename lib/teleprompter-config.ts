@@ -145,11 +145,11 @@ export const DEFAULT_TELEPROMPTER_CONFIG: TeleprompterConfig = {
       },
       useLightOverride: true,
       lightStyle: {
-        fontColor: "#0f172a",
-        highlightColor: "#fcd34d",
-        highlightOpacity: 50,
+        fontColor: "#064e3b",
+        highlightColor: "#a7f3d0",
+        highlightOpacity: 55,
         borderStyle: "underline",
-        borderColor: "#f59e0b",
+        borderColor: "#059669",
         bold: true,
         italic: false,
         underline: false,
@@ -157,8 +157,8 @@ export const DEFAULT_TELEPROMPTER_CONFIG: TeleprompterConfig = {
         uppercase: false,
         fontScale: 1,
         showBadge: true,
-        badgeBgColor: "#f59e0b",
-        badgeTextColor: "#0f172a",
+        badgeBgColor: "#059669",
+        badgeTextColor: "#ffffff",
       },
     },
     {
@@ -311,9 +311,30 @@ export function normalizeTeleprompterConfig(raw: unknown): TeleprompterConfig {
 
     const darkStyle = normalizeTagStyle(item.darkStyle, DEFAULT_TAG_STYLE_DARK);
     const useLightOverride = Boolean(item.useLightOverride);
-    const lightStyle = item.lightStyle
+    let lightStyle = item.lightStyle
       ? normalizeTagStyle(item.lightStyle, deriveAutoLightStyle(darkStyle))
       : undefined;
+
+    // Auto-heal legacy buggy default where Spoken Dialogue (green in Dark mode)
+    // shipped with Amber/Yellow (#fcd34d / #f59e0b) in Daylight mode, colliding with Bullet/Beats.
+    if (
+      lightStyle &&
+      (id === "tag_spoken_dialogue" || (startTag === "{" && endTag === "}")) &&
+      (darkStyle.highlightColor === "#10b981" || darkStyle.badgeBgColor === "#10b981") &&
+      lightStyle.highlightColor === "#fcd34d" &&
+      lightStyle.borderColor === "#f59e0b" &&
+      lightStyle.badgeBgColor === "#f59e0b"
+    ) {
+      lightStyle = {
+        ...lightStyle,
+        fontColor: "#064e3b",
+        highlightColor: "#a7f3d0",
+        highlightOpacity: 55,
+        borderColor: "#059669",
+        badgeBgColor: "#059669",
+        badgeTextColor: "#ffffff",
+      };
+    }
 
     const aliases: TeleprompterTagAlias[] | undefined = Array.isArray(item.aliases)
       ? item.aliases
