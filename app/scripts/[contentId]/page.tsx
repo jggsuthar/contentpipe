@@ -848,6 +848,7 @@ export default function ScriptStudioPage({
                 >
                   <ScriptNotes
                     notes={customNotes}
+                    ideaExcerpt={contentItem?.excerpt || ""}
                     canEdit={userPermissions.canEdit}
                     onUpdateNotes={handleUpdateNotes}
                     teleprompterConfig={teleprompterConfig}

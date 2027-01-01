@@ -311,6 +311,7 @@ export async function GET(
         id: contentItem.id,
         unique_content_id: contentItem.unique_content_id,
         title: contentItem.title || "Untitled Video",
+        excerpt: contentItem.excerpt || "",
         publish_date: contentItem.publish_date,
         is_in_idea_bank: contentItem.is_in_idea_bank,
         content_type: contentItem.content_type
