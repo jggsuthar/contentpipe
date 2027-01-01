@@ -620,7 +620,7 @@ export function stripTagDecorationsFromHtml(rawHtml: string): string {
     root.querySelectorAll("[data-cp-tag-badge]").forEach((el) => el.remove());
 
     const wrappers = Array.from(
-      root.querySelectorAll("[data-cp-tag], [data-cp-tag-delimiter]")
+      root.querySelectorAll("[data-cp-tag], [data-cp-tag-delimiter], [data-cp-tag-bold]")
     );
     // Unwrap innermost-first (reverse DOM order)
     for (let i = wrappers.length - 1; i >= 0; i--) {
@@ -829,11 +829,42 @@ export function applyDynamicTagsToHtml(
     }
 
     const matchedIdSet = new Set<string>();
-    for (const m of matches) {
+    // Precompute inline *text* bold ranges inside dialogue ({}) matches
+    const dialogueBoldRangesByMatch: {
+      starStart: number;
+      innerStart: number;
+      innerEnd: number;
+      starEnd: number;
+    }[][] = matches.map((m) => {
       matchedIdSet.add(m.tag.id);
-    }
+      const isDialogueTag =
+        (m.tag.startTag === "{" && m.tag.endTag === "}") ||
+        m.tag.id === "tag_spoken_dialogue";
+      if (!isDialogueTag) return [];
 
-    // Roles: 0 = plain, 1 = body, 2 = openStartChar (teleprompter badge anchor), 3 = open/close delimiter
+      const bodySlice = fullText.slice(m.bodyStart, m.bodyEnd);
+      const ranges: {
+        starStart: number;
+        innerStart: number;
+        innerEnd: number;
+        starEnd: number;
+      }[] = [];
+      const boldRe = /(?<!\*)\*(?!\s|\*)([^*]+?)(?<!\s)\*(?!\*)/g;
+      let bm: RegExpExecArray | null;
+      while ((bm = boldRe.exec(bodySlice)) !== null) {
+        const starStart = m.bodyStart + bm.index;
+        const starEnd = starStart + bm[0].length;
+        ranges.push({
+          starStart,
+          innerStart: starStart + 1,
+          innerEnd: starEnd - 1,
+          starEnd,
+        });
+      }
+      return ranges;
+    });
+
+    // Roles: 0 = plain, 1 = body, 2 = openStartChar (teleprompter badge anchor), 3 = open/close delimiter, 4 = dialogue *bold* body
     for (let ni = 0; ni < textNodes.length; ni++) {
       const node = textNodes[ni];
       const val = node.nodeValue || "";
@@ -866,12 +897,43 @@ export function applyDynamicTagsToHtml(
           hasAny = true;
         }
         mark(r.bodyStart, r.bodyEnd, 1);
+
+        // Apply inline *bold* emphasis inside dialogue ({}) body
+        const boldRanges = dialogueBoldRangesByMatch[mi];
+        for (let bi = 0; bi < boldRanges.length; bi++) {
+          const br = boldRanges[bi];
+          if (nodeEnd <= br.starStart || nodeStart >= br.starEnd) continue;
+          mark(br.starStart, br.innerStart, 3);
+          mark(br.innerStart, br.innerEnd, 4);
+          mark(br.innerEnd, br.starEnd, 3);
+        }
+
         mark(r.closeStart, r.closeEnd, 3);
       }
 
       if (!hasAny) continue;
 
       const frag = doc.createDocumentFragment();
+      let openTagSpan: HTMLSpanElement | null = null;
+      let openTagMi = -1;
+
+      const closeTagSpan = () => {
+        openTagSpan = null;
+        openTagMi = -1;
+      };
+
+      const getOrOpenTagSpan = (matchIdx: number, safeId: string) => {
+        if (openTagSpan && openTagMi === matchIdx) {
+          return openTagSpan;
+        }
+        const span = doc.createElement("span");
+        span.setAttribute("data-cp-tag", safeId);
+        frag.appendChild(span);
+        openTagSpan = span;
+        openTagMi = matchIdx;
+        return span;
+      };
+
       let cursor = 0;
       while (cursor < val.length) {
         const role = roles[cursor];
@@ -883,16 +945,20 @@ export function applyDynamicTagsToHtml(
         const slice = val.slice(cursor, end);
 
         if (role === 0 || mi < 0) {
+          closeTagSpan();
           frag.appendChild(doc.createTextNode(slice));
         } else {
           const tag = matches[mi].tag;
           const safeId = tag.id.replace(/[^a-zA-Z0-9_-]/g, "");
           if (role === 1) {
-            const span = doc.createElement("span");
-            span.setAttribute("data-cp-tag", safeId);
-            span.textContent = slice;
-            frag.appendChild(span);
+            getOrOpenTagSpan(mi, safeId).appendChild(doc.createTextNode(slice));
+          } else if (role === 4) {
+            const strong = doc.createElement("strong");
+            strong.setAttribute("data-cp-tag-bold", safeId);
+            strong.textContent = slice;
+            getOrOpenTagSpan(mi, safeId).appendChild(strong);
           } else if (role === 2 && mode === "teleprompter") {
+            closeTagSpan();
             const resolvedStyle = resolveTagStyleForSurface(tag, surface);
             if (resolvedStyle.showBadge) {
               const badge = doc.createElement("span");
@@ -901,12 +967,15 @@ export function applyDynamicTagsToHtml(
               frag.appendChild(badge);
             }
           } else if (role === 3 && mode === "editor") {
+            closeTagSpan();
             const delim = doc.createElement("span");
             delim.setAttribute("data-cp-tag-delimiter", safeId);
             delim.textContent = slice;
             frag.appendChild(delim);
+          } else if (role === 3 && openTagMi !== mi) {
+            closeTagSpan();
           }
-          // In teleprompter mode, role === 3 (raw start/end tags) is intentionally omitted
+          // In teleprompter mode, role === 3 (raw start/end tags & * delimiters) is intentionally omitted
         }
 
         cursor = end;

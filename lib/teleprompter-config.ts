@@ -487,6 +487,11 @@ export function buildTeleprompterTagCss(
 
     rules.push(`${scopeSelector} [data-cp-tag="${safeId}"] { ${bodyDecls.join("; ")}; }`);
 
+    // Inline *emphasis* bold inside dialogue ({}) tags
+    rules.push(
+      `${scopeSelector} [data-cp-tag-bold="${safeId}"] { font-weight: ${st.bold ? 900 : 700}; }`
+    );
+
     // Teleprompter Tag Name Badge
     const badgeDecls: string[] = [
       "display: inline-block",
