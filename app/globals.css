@@ -185,11 +185,28 @@ body[data-theme="theme-bright"] {
 
   body {
     font-family: var(--theme-font);
-    background: var(--ambient-bg);
-    background-attachment: fixed;
+    background-color: var(--background);
     color: var(--foreground);
     min-height: 100vh;
     overscroll-behavior-y: contain;
+    position: relative;
+  }
+
+  /* GPU-composited ambient backdrop (avoids background-attachment: fixed scroll repaints on tablets/mobile) */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    background: var(--ambient-bg);
+    pointer-events: none;
+    transform: translateZ(0);
+  }
+
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
   }
 
   code, pre, .font-mono {
@@ -314,5 +331,44 @@ body[data-theme="theme-bright"] {
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
     padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+/* ------------------------------------------------------------- */
+/* Tablet & Mobile Touch Performance Tier                        */
+/* Eliminates stacked backdrop-filter GPU overdraw on Android    */
+/* tablets/phones while preserving crisp translucent surfaces.   */
+/* ------------------------------------------------------------- */
+@media (hover: none), (pointer: coarse) {
+  :root:not([data-theme="theme-bright"]):not(.theme-bright),
+  html.theme-dark,
+  html[data-theme="theme-dark"] {
+    --glass-nav-bg: rgba(9, 13, 22, 0.94);
+    --glass-floating-bg: rgba(15, 23, 42, 0.97);
+    --glass-card-bg: rgba(17, 25, 40, 0.92);
+    --glass-subtle-bg: rgba(30, 41, 59, 0.65);
+    --box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+    --box-shadow-floating: 0 12px 28px rgba(0, 0, 0, 0.45);
+  }
+
+  html.theme-bright,
+  html[data-theme="theme-bright"] {
+    --glass-nav-bg: rgba(244, 247, 251, 0.95);
+    --glass-floating-bg: rgba(255, 255, 255, 0.98);
+    --glass-card-bg: rgba(255, 255, 255, 0.94);
+    --glass-subtle-bg: rgba(241, 245, 249, 0.85);
+    --box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+    --box-shadow-floating: 0 10px 26px rgba(15, 23, 42, 0.12);
+  }
+
+  .glass-nav,
+  .glass-floating,
+  .glass-modal,
+  .card-theme,
+  .glass-card,
+  .glass-subtle,
+  [class*="backdrop-blur"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 }

@@ -7,6 +7,11 @@ import { useSession, signOut } from "next-auth/react";
 import { clearAllSessionCache } from "@/lib/session-cache";
 import { ThemeSwitcher } from "@/components/theme-switcher";
 import {
+  getDeferredInstallPrompt,
+  isRunningStandalone,
+  triggerPwaInstall,
+} from "@/components/providers/pwa-register";
+import {
   Clapperboard,
   LayoutDashboard,
   Table,
@@ -18,6 +23,7 @@ import {
   Shield,
   Lightbulb,
   Search,
+  Download,
 } from "lucide-react";
 
 export function AppHeader() {
@@ -33,10 +39,12 @@ export function AppHeader() {
     hasMissingDetails: boolean;
   }>({ count: 0, hasMissingDetails: false });
   const [trackerHref, setTrackerHref] = useState<string>("/tracker");
+  const [canInstallPwa, setCanInstallPwa] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setMounted(true);
+    setCanInstallPwa(!isRunningStandalone() && Boolean(getDeferredInstallPrompt()));
     try {
       const raw = window.localStorage.getItem("contentpipe:last_tracker_route");
       if (raw) {
@@ -48,6 +56,13 @@ export function AppHeader() {
     } catch {
       // ignore storage errors
     }
+
+    const handleInstallChange = (e: Event) => {
+      const available = Boolean((e as CustomEvent<{ available?: boolean }>).detail?.available);
+      setCanInstallPwa(available && !isRunningStandalone());
+    };
+    window.addEventListener("contentpipe:pwa-install-change", handleInstallChange);
+    return () => window.removeEventListener("contentpipe:pwa-install-change", handleInstallChange);
   }, []);
 
   // Sync URL ?fullscreen=true without requiring a Suspense boundary in RootLayout
@@ -233,6 +248,22 @@ export function AppHeader() {
               </kbd>
             </button>
 
+            {/* 1-Tap PWA Install Button (visible when browser fires beforeinstallprompt) */}
+            {mounted && canInstallPwa && (
+              <button
+                type="button"
+                onClick={() => {
+                  void triggerPwaInstall();
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-primary text-primary-foreground hover:opacity-90 text-[11px] font-semibold shadow-sm transition-opacity cursor-pointer"
+                title="Install ContentPipe as an App"
+                aria-label="Install ContentPipe App"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Install App</span>
+              </button>
+            )}
+
             {/* Quick Bright/Dark Theme Toggle */}
             <ThemeSwitcher compact />
 
@@ -325,6 +356,19 @@ export function AppHeader() {
                         <Sliders className="w-3.5 h-3.5 text-muted-foreground" />
                         <span>Preferences</span>
                       </Link>
+                    )}
+                    {canInstallPwa && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDropdownOpen(false);
+                          void triggerPwaInstall();
+                        }}
+                        className="flex items-center gap-2 w-full px-2.5 py-2 rounded-xl bg-primary/10 hover:bg-primary/20 text-primary font-medium transition-colors duration-200 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Install App</span>
+                      </button>
                     )}
                   </div>
 

@@ -14,6 +14,7 @@ type ExtendedManifest = MetadataRoute.Manifest & {
 
 export default function manifest(): ExtendedManifest {
   return {
+    id: "/",
     name: "ContentPipe — Creator Production Hub",
     short_name: "ContentPipe",
     description:
