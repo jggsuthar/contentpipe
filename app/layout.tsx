@@ -6,6 +6,7 @@ import { AppHeader } from "@/components/app-header";
 import { IdeaBankFab } from "@/components/ideas/idea-bank-fab";
 import { QuickJumpPalette } from "@/components/shared/quick-jump-palette";
 import { PwaRegister } from "@/components/providers/pwa-register";
+import { AltHorizontalScroll } from "@/components/providers/alt-horizontal-scroll";
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -85,6 +86,7 @@ export default function RootLayout({
             <IdeaBankFab />
             <QuickJumpPalette />
             <PwaRegister />
+            <AltHorizontalScroll />
           </ThemeProvider>
         </AuthSessionProvider>
       </body>
