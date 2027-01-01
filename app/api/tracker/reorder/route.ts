@@ -537,6 +537,73 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // -------------------------------------------------------------
+    // Action: CLOSE_GAP (Reverse ripple pull — shift following videos up 1 slot)
+    // -------------------------------------------------------------
+    if (action === "close_gap") {
+      const { target_publish_date } = body;
+      if (!target_publish_date) {
+        return NextResponse.json(
+          { error: "target_publish_date is required" },
+          { status: 400 }
+        );
+      }
+
+      const targetDateKey = toUtcDateKey(target_publish_date);
+      if (lockedDateKeys.has(targetDateKey)) {
+        return NextResponse.json(
+          { error: "Cannot close gap on a Published or Manually-pinned date slot." },
+          { status: 400 }
+        );
+      }
+
+      if (itemByDateKey.has(targetDateKey)) {
+        return NextResponse.json(
+          { error: "This slot is already occupied. Only open slots can pull videos up." },
+          { status: 400 }
+        );
+      }
+
+      if (!movableDateKeys.includes(targetDateKey)) {
+        movableDateKeys.push(targetDateKey);
+        movableDateKeys.sort();
+      }
+
+      const tgtIdx = movableDateKeys.indexOf(targetDateKey);
+      if (tgtIdx === -1) {
+        return NextResponse.json(
+          { error: "Target slot not found in series cadence timeline." },
+          { status: 400 }
+        );
+      }
+
+      const changes: { item: ActiveItem; newDateKey: string }[] = [];
+      for (let cursor = tgtIdx + 1; cursor < movableDateKeys.length; cursor++) {
+        const occupant = itemByDateKey.get(movableDateKeys[cursor]);
+        if (occupant) {
+          changes.push({
+            item: occupant,
+            newDateKey: movableDateKeys[cursor - 1],
+          });
+        }
+      }
+
+      if (changes.length === 0) {
+        return NextResponse.json({
+          success: true,
+          noop: true,
+          affected_count: 0,
+          undo_snapshot: [],
+          message: "No upcoming videos below this slot to pull up.",
+        });
+      }
+
+      return await commitChanges(
+        changes,
+        `Closed gap & pulled ${changes.length} video${changes.length === 1 ? "" : "s"} up 1 slot`
+      );
+    }
+
     return NextResponse.json(
       { error: `Unsupported reorder action: ${action}` },
       { status: 400 }

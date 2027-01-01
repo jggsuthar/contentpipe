@@ -162,6 +162,7 @@ interface MatrixTableProps {
   onNudgeSlot?: (row: MatrixRowItem, direction: "up" | "down") => Promise<void>;
   onMovePushDown?: (sourceRow: MatrixRowItem, targetRow: MatrixRowItem) => Promise<void>;
   onInsertOpenGap?: (row: MatrixRowItem) => Promise<void>;
+  onCloseOpenGap?: (row: MatrixRowItem) => Promise<void>;
   onDemoteToIdeaBank?: (row: MatrixRowItem) => void;
   onPickIdeaForSlot?: (row: MatrixRowItem) => void;
   onUpdateContentId?: (itemId: string, newId: string) => void;
@@ -206,6 +207,7 @@ export function MatrixTable({
   onNudgeSlot,
   onMovePushDown,
   onInsertOpenGap,
+  onCloseOpenGap,
   onDemoteToIdeaBank,
   onPickIdeaForSlot,
   onUpdateContentId,
@@ -1188,18 +1190,28 @@ export function MatrixTable({
       list.push(r);
       bySeries.set(sid, list);
     }
-    const map = new Map<string, { canUp: boolean; canDown: boolean }>();
+    const map = new Map<
+      string,
+      { canUp: boolean; canDown: boolean; hasAssignedBelow: boolean }
+    >();
     for (const list of bySeries.values()) {
       list.sort(
         (a, b) =>
           new Date(a.publish_date).getTime() - new Date(b.publish_date).getTime()
       );
-      list.forEach((item, idx) => {
+      let seenAssignedBelow = false;
+      for (let idx = list.length - 1; idx >= 0; idx--) {
+        const item = list[idx];
+        const isAssigned = Boolean(item.title || item.unique_content_id);
         map.set(item.id, {
           canUp: idx > 0,
           canDown: idx < list.length - 1,
+          hasAssignedBelow: seenAssignedBelow,
         });
-      });
+        if (isAssigned) {
+          seenAssignedBelow = true;
+        }
+      }
     }
     return map;
   }, [rows, contentTypeId, visibleWorkflowTasks]);
@@ -2480,6 +2492,23 @@ export function MatrixTable({
                             {row.title || (rowTitleAccess === "edit" ? "Click to enter idea title..." : "Open placeholder slot")}
                           </span>
                           <div className="flex items-center gap-1 shrink-0">
+                            {isEmptyPlaceholder &&
+                              !row.is_archived &&
+                              !isRowReorderLocked(row).locked &&
+                              movableBoundsById.get(row.id)?.hasAssignedBelow &&
+                              onCloseOpenGap && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void onCloseOpenGap(row);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/25 hover:bg-emerald-500 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                                  title="Reverse ripple pull: shift all following videos up 1 slot to close this gap"
+                                >
+                                  ↑ Pull Up
+                                </button>
+                              )}
                             {isEmptyPlaceholder && !row.is_archived && rowCreator && onPickIdeaForSlot && (
                               <button
                                 type="button"
@@ -3840,6 +3869,7 @@ export function MatrixTable({
           const mRow = slotMenu.row;
           const mEmpty = !mRow.title;
           const mLock = isRowReorderLocked(mRow);
+          const mBounds = movableBoundsById.get(mRow.id);
           const mCreator = getRowIsCreator(mRow);
           return (
             <div
@@ -3911,6 +3941,28 @@ export function MatrixTable({
                 >
                   <Plus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   <span>Insert Open Gap here</span>
+                </button>
+              )}
+
+              {mEmpty && !mRow.is_archived && onCloseOpenGap && (
+                <button
+                  type="button"
+                  disabled={mLock.locked || !mBounds?.hasAssignedBelow}
+                  onClick={() => {
+                    setSlotMenu(null);
+                    void onCloseOpenGap(mRow);
+                  }}
+                  title={
+                    mLock.locked
+                      ? mLock.reason
+                      : !mBounds?.hasAssignedBelow
+                      ? "No upcoming videos below this slot to pull up"
+                      : "Reverse ripple pull: shift all following videos up 1 slot"
+                  }
+                  className="w-full px-2.5 py-2 rounded-lg text-left flex items-center gap-2 hover:bg-emerald-500/15 text-emerald-500 font-medium disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                  <span>Pull Up &amp; Close Gap</span>
                 </button>
               )}
 

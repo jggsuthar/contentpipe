@@ -480,6 +480,36 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
     }
   };
 
+  const handleCloseOpenGap = async (row: MatrixRowItem) => {
+    const { seriesId } = resolveRowSeriesContext(row);
+    if (!seriesId) return;
+    setSyncError(null);
+    try {
+      const res = await fetch("/api/tracker/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "close_gap",
+          content_type_id: seriesId,
+          target_publish_date: row.publish_date,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSyncError(data.error || "Failed to pull videos up");
+        return;
+      }
+      if (!data.noop && Array.isArray(data.undo_snapshot) && data.undo_snapshot.length > 0) {
+        pushUndoToast(data.message || "Pulled videos up 1 slot", data.undo_snapshot);
+      }
+      removeSessionCache("tracker", true);
+      invalidateDashboardCache();
+      await fetchTrackerData(undefined, undefined, currentView, undefined, { silent: true });
+    } catch {
+      setSyncError("Network error while pulling videos up");
+    }
+  };
+
   const handleUpdateContentId = (itemId: string, newId: string) => {
     const resolvedId = resolveItemId(itemId);
     applyRowsUpdate((prev) =>
@@ -2604,6 +2634,7 @@ function IndexContent({ brandParam = null, seriesParam = null }: IndexBoardProps
               onNudgeSlot={handleNudgeSlot}
               onMovePushDown={handleMovePushDown}
               onInsertOpenGap={handleInsertOpenGap}
+              onCloseOpenGap={handleCloseOpenGap}
               onDemoteToIdeaBank={(row) => setDemotingRow(row)}
               onPickIdeaForSlot={(row) => setPickIdeaRow(row)}
               onUpdateContentId={handleUpdateContentId}
