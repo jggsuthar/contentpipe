@@ -16,6 +16,8 @@ import {
   ScanLine,
   SlidersHorizontal,
   RefreshCw,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 import {
   ScriptRowData,
@@ -70,8 +72,134 @@ export function TeleprompterView({
   onExit,
 }: TeleprompterViewProps) {
   const { theme } = useTheme();
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const scrollAccumRef = useRef<number>(0);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [canFullscreen, setCanFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Screen Wake Lock: keep phone/tablet screen awake while reading hands-free
+  useEffect(() => {
+    let cancelled = false;
+
+    const requestWakeLock = async () => {
+      if (
+        cancelled ||
+        typeof navigator === "undefined" ||
+        !("wakeLock" in navigator) ||
+        document.visibilityState !== "visible"
+      ) {
+        return;
+      }
+      try {
+        const sentinel = await (navigator as any).wakeLock.request("screen");
+        if (cancelled) {
+          void sentinel.release().catch(() => {});
+          return;
+        }
+        wakeLockRef.current = sentinel;
+        setWakeLockActive(true);
+        sentinel.addEventListener?.("release", () => {
+          if (!cancelled) setWakeLockActive(false);
+        });
+      } catch {
+        if (!cancelled) setWakeLockActive(false);
+      }
+    };
+
+    void requestWakeLock();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void requestWakeLock();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, []);
+
+  // Immersive Fullscreen support detection & state sync
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const supported = Boolean(
+      document.fullscreenEnabled || (document as any).webkitFullscreenEnabled
+    );
+    setCanFullscreen(supported);
+
+    const syncFullscreen = () => {
+      setIsFullscreen(
+        Boolean(
+          document.fullscreenElement ||
+            (document as any).webkitFullscreenElement
+        )
+      );
+    };
+
+    syncFullscreen();
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    document.addEventListener("webkitfullscreenchange", syncFullscreen);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreen);
+    };
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (typeof document === "undefined") return;
+    try {
+      const currentFs =
+        document.fullscreenElement || (document as any).webkitFullscreenElement;
+      if (currentFs) {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if ((document as any).webkitExitFullscreen) {
+          await (document as any).webkitExitFullscreen();
+        }
+        return;
+      }
+
+      const target: any = rootRef.current || document.documentElement;
+      if (target.requestFullscreen) {
+        try {
+          await target.requestFullscreen({ navigationUI: "hide" });
+        } catch {
+          await target.requestFullscreen();
+        }
+      } else if (target.webkitRequestFullscreen) {
+        await target.webkitRequestFullscreen();
+      }
+    } catch {
+      // Browser declined fullscreen request (e.g., unsupported context)
+    }
+  }, []);
+
+  const handleExit = useCallback(() => {
+    if (typeof document !== "undefined") {
+      const currentFs =
+        document.fullscreenElement || (document as any).webkitFullscreenElement;
+      if (currentFs) {
+        if (document.exitFullscreen) {
+          void document.exitFullscreen().catch(() => {});
+        } else if ((document as any).webkitExitFullscreen) {
+          try {
+            (document as any).webkitExitFullscreen();
+          } catch {}
+        }
+      }
+    }
+    onExit();
+  }, [onExit]);
 
   const notesHasText = useMemo(() => hasNotesContent(notesText), [notesText]);
   const wbHasScript = useMemo(
@@ -403,7 +531,9 @@ export function TeleprompterView({
         e.preventDefault();
         setIsPlaying((prev) => !prev);
       } else if (e.code === "Escape") {
-        onExit();
+        handleExit();
+      } else if ((e.key === "f" || e.key === "F") && !e.repeat && canFullscreen) {
+        void toggleFullscreen();
       } else if ((e.key === "r" || e.key === "R") && !e.repeat) {
         handleReset();
       } else if ((e.key === "m" || e.key === "M") && !e.repeat) {
@@ -421,7 +551,7 @@ export function TeleprompterView({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onExit, handleReset]);
+  }, [handleExit, handleReset, canFullscreen, toggleFullscreen]);
 
   const widthClass =
     readerWidth === "narrow"
@@ -467,6 +597,7 @@ export function TeleprompterView({
 
   return (
     <div
+      ref={rootRef}
       className={`fixed inset-0 z-50 flex flex-col overflow-hidden select-none font-sans transition-colors duration-200 ${palette.root}`}
     >
       {/* Top Reading Progress Bar */}
@@ -512,7 +643,7 @@ export function TeleprompterView({
           >
             <button
               type="button"
-              onClick={onExit}
+              onClick={handleExit}
               className={`min-h-[36px] px-2.5 py-1 rounded-xl border font-semibold flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${palette.btn}`}
               title="Exit Teleprompter (Esc)"
             >
@@ -554,6 +685,24 @@ export function TeleprompterView({
                 </div>
               )}
 
+              {canFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className={`min-h-[36px] min-w-[36px] p-1.5 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+                    isFullscreen ? palette.btnActive : palette.btn
+                  }`}
+                  title={isFullscreen ? "Exit Fullscreen (F)" : "Immersive Fullscreen (F)"}
+                  aria-label="Toggle immersive fullscreen"
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -581,7 +730,7 @@ export function TeleprompterView({
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
-                onClick={onExit}
+                onClick={handleExit}
                 className={`px-2.5 py-1.5 rounded-xl border font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${palette.btn}`}
                 title="Exit Teleprompter (Esc)"
               >
@@ -604,7 +753,10 @@ export function TeleprompterView({
                       <span>•</span>
                     </>
                   )}
-                  <span>Space: Play • ↑↓: Speed • H: Hide HUD</span>
+                  <span>
+                    Space: Play • ↑↓: Speed • F: Fullscreen • H: Hide HUD
+                    {wakeLockActive ? " • Screen Awake" : ""}
+                  </span>
                 </span>
               </div>
             </div>
@@ -755,6 +907,29 @@ export function TeleprompterView({
                 {isDarkSurface ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
               </button>
 
+              {/* Immersive Fullscreen Toggle (Android Phone / Tablet Edge-to-Edge) */}
+              {canFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                    isFullscreen ? palette.btnActive : palette.btn
+                  }`}
+                  title={
+                    isFullscreen
+                      ? "Exit immersive fullscreen (F)"
+                      : "Enter immersive edge-to-edge fullscreen (F)"
+                  }
+                  aria-label="Toggle immersive fullscreen"
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+
               {/* Hide HUD */}
               <button
                 type="button"
@@ -808,7 +983,7 @@ export function TeleprompterView({
             syncProgress();
           }}
           onClick={() => setIsPlaying((p) => !p)}
-          className="h-full overflow-y-auto px-5 sm:px-10 md:px-16 pt-[24vh] pb-[60vh] cursor-pointer"
+          className="h-full overflow-y-auto overscroll-contain px-5 sm:px-10 md:px-16 pt-[24vh] pb-[60vh] cursor-pointer"
         >
           <div
             className={`${widthClass} mx-auto transition-transform duration-200 ${

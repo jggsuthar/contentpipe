@@ -5,10 +5,14 @@ import { getToken } from "next-auth/jwt";
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  // Allow static files, api routes, and icons
+  // Allow static files, api routes, PWA utility routes, and icons
   if (
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api") ||
+    pathname.startsWith("/pwa-icon") ||
+    pathname === "/offline" ||
+    pathname === "/manifest.webmanifest" ||
+    pathname === "/sw.js" ||
     pathname.includes(".")
   ) {
     return NextResponse.next();
@@ -24,6 +28,19 @@ export async function middleware(req: NextRequest) {
 
   // 1. Public Homepage, Privacy & Terms routes
   if (pathname === "/" || pathname === "/privacy" || pathname === "/terms") {
+    return NextResponse.next();
+  }
+
+  // 1.5 Android Share Sheet target -> preserve full query string across OAuth login
+  if (pathname === "/share-target") {
+    if (!isAuth) {
+      const homeUrl = new URL("/", req.url);
+      homeUrl.searchParams.set("callbackUrl", `${pathname}${req.nextUrl.search}`);
+      return NextResponse.redirect(homeUrl);
+    }
+    if (role !== "creator") {
+      return NextResponse.redirect(new URL("/tracker", req.url));
+    }
     return NextResponse.next();
   }
 
@@ -83,5 +100,6 @@ export const config = {
     "/tracker/:path*",
     "/scripts/:path*",
     "/content/:path*",
+    "/share-target",
   ],
 };

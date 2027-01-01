@@ -5,23 +5,34 @@ import { AuthSessionProvider } from "@/components/providers/session-provider";
 import { AppHeader } from "@/components/app-header";
 import { IdeaBankFab } from "@/components/ideas/idea-bank-fab";
 import { QuickJumpPalette } from "@/components/shared/quick-jump-palette";
+import { PwaRegister } from "@/components/providers/pwa-register";
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#090d16" },
+    { media: "(prefers-color-scheme: light)", color: "#f4f7fb" },
+  ],
 };
 
 export const metadata: Metadata = {
   title: "ContentPipe — Creator Production & Review System",
   description:
     "A minimalist, distraction-free production tracker, script workspace, and review hub for creators and teams.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "ContentPipe",
+  },
   icons: {
     icon: [
       { url: "/favicon.png", type: "image/png" },
       { url: "/icon.svg", type: "image/svg+xml" },
     ],
-    apple: "/favicon.png",
+    apple: "/pwa-icon/apple-180",
   },
 };
 
@@ -33,6 +44,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <meta name="theme-color" content="#090d16" id="cp-theme-color" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <script
@@ -54,6 +66,10 @@ export default function RootLayout({
                 root.classList.add(resolvedTheme);
                 if (resolvedTheme === 'theme-dark') root.classList.add('dark');
                 root.setAttribute('data-theme', resolvedTheme);
+                var metaTheme = document.getElementById('cp-theme-color') || document.querySelector('meta[name="theme-color"]');
+                if (metaTheme) {
+                  metaTheme.setAttribute('content', resolvedTheme === 'theme-bright' ? '#f4f7fb' : '#090d16');
+                }
               } catch (e) {}
             `,
           }}
@@ -68,6 +84,7 @@ export default function RootLayout({
             </div>
             <IdeaBankFab />
             <QuickJumpPalette />
+            <PwaRegister />
           </ThemeProvider>
         </AuthSessionProvider>
       </body>

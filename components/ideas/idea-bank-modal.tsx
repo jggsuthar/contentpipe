@@ -82,6 +82,8 @@ interface IdeaBankModalProps {
   onIdeaCreated: (idea: IdeaBankItem) => void;
   onIdeaUpdated: (idea: IdeaBankItem) => void;
   onIdeaDeleted: (id: string) => void;
+  initialQuickDraft?: { title: string; excerpt: string; nonce: number } | null;
+  onConsumeQuickDraft?: () => void;
 }
 
 function StatusInputCell({
@@ -152,6 +154,8 @@ export function IdeaBankModal({
   onIdeaCreated,
   onIdeaUpdated,
   onIdeaDeleted,
+  initialQuickDraft = null,
+  onConsumeQuickDraft,
 }: IdeaBankModalProps) {
   // Quick capture form state
   const [isAdding, setIsAdding] = useState(false);
@@ -193,6 +197,15 @@ export function IdeaBankModal({
 
   // Action error banner
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !initialQuickDraft) return;
+    setIsAdding(true);
+    setNewTitle(initialQuickDraft.title);
+    setNewExcerpt(initialQuickDraft.excerpt);
+    setFormError(null);
+    onConsumeQuickDraft?.();
+  }, [isOpen, initialQuickDraft, onConsumeQuickDraft]);
 
   useEffect(() => {
     if (!isOpen) return;

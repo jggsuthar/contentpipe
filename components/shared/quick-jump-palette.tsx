@@ -51,7 +51,9 @@ export function QuickJumpPalette() {
     pathname === "/" ||
     pathname === "/privacy" ||
     pathname === "/terms" ||
-    pathname === "/unauthorized";
+    pathname === "/unauthorized" ||
+    pathname === "/offline" ||
+    pathname === "/share-target";
 
   useEffect(() => {
     setMounted(true);

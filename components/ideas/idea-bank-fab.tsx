@@ -23,6 +23,11 @@ export function IdeaBankFab() {
   const [brands, setBrands] = useState<BrandOption[]>([]);
   const [contentTypes, setContentTypes] = useState<ContentSeriesOption[]>([]);
   const [loading, setLoading] = useState(false);
+  const [initialQuickDraft, setInitialQuickDraft] = useState<{
+    title: string;
+    excerpt: string;
+    nonce: number;
+  } | null>(null);
 
   const [isQueryFullscreen, setIsQueryFullscreen] = useState(false);
 
@@ -149,11 +154,66 @@ export function IdeaBankFab() {
     };
   }, [isCreator, ideas.length, hasMissingDetails]);
 
+  // Handle Home Screen "+ Quick Idea" shortcut and Android Share Sheet pre-fill params
+  useEffect(() => {
+    if (!isCreator || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const hasQuickIdea = params.get("quickIdea") === "1";
+    const shareTitle = (params.get("shareTitle") || "").trim();
+    const shareText = (params.get("shareText") || "").trim();
+    const shareUrl = (params.get("shareUrl") || "").trim();
+
+    if (!hasQuickIdea && !shareTitle && !shareText && !shareUrl) {
+      return;
+    }
+
+    let derivedTitle = shareTitle;
+    if (!derivedTitle && shareText) {
+      const firstLine = shareText.split(/\r?\n/)[0]?.trim() || "";
+      if (firstLine && firstLine !== shareUrl && firstLine.length <= 120) {
+        derivedTitle = firstLine;
+      }
+    }
+    if (!derivedTitle && shareUrl) {
+      try {
+        const parsed = new URL(shareUrl);
+        derivedTitle = `Shared link (${parsed.hostname.replace(/^www\./, "")})`;
+      } catch {
+        derivedTitle = "";
+      }
+    }
+
+    const excerptParts: string[] = [];
+    if (shareText) {
+      excerptParts.push(shareText);
+    }
+    if (shareUrl && !shareText.includes(shareUrl)) {
+      excerptParts.push(shareUrl);
+    }
+
+    setInitialQuickDraft({
+      title: derivedTitle,
+      excerpt: excerptParts.join("\n"),
+      nonce: Date.now(),
+    });
+    setIsOpen(true);
+
+    params.delete("quickIdea");
+    params.delete("shareTitle");
+    params.delete("shareText");
+    params.delete("shareUrl");
+    const nextSearch = params.toString();
+    const cleanedUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState(null, "", cleanedUrl);
+  }, [isCreator, pathname]);
+
   const isHiddenRoute =
     pathname === "/" ||
     pathname === "/privacy" ||
     pathname === "/terms" ||
-    pathname === "/unauthorized";
+    pathname === "/unauthorized" ||
+    pathname === "/offline" ||
+    pathname === "/share-target";
   if (!isCreator || isHiddenRoute || isQueryFullscreen) {
     return null;
   }
@@ -203,6 +263,8 @@ export function IdeaBankFab() {
         onIdeaDeleted={(deletedId) => {
           setIdeas((prev) => prev.filter((item) => item.id !== deletedId));
         }}
+        initialQuickDraft={initialQuickDraft}
+        onConsumeQuickDraft={() => setInitialQuickDraft(null)}
       />
     </>
   );

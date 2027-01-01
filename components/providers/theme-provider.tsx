@@ -70,6 +70,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       body.classList.add(newTheme);
       body.setAttribute("data-theme", newTheme);
     }
+    const themeColor = newTheme === "theme-bright" ? "#f4f7fb" : "#090d16";
+    let metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (!metaTheme) {
+      metaTheme = document.createElement("meta");
+      metaTheme.setAttribute("name", "theme-color");
+      document.head.appendChild(metaTheme);
+    }
+    metaTheme.setAttribute("content", themeColor);
   }, []);
 
   const setTheme = useCallback(

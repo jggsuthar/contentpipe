@@ -179,6 +179,7 @@ body[data-theme="theme-bright"] {
     font-family: var(--theme-font);
     background-color: var(--background);
     color: var(--foreground);
+    overscroll-behavior-y: contain;
     transition: background-color 0.25s ease, color 0.25s ease;
   }
 
@@ -188,6 +189,7 @@ body[data-theme="theme-bright"] {
     background-attachment: fixed;
     color: var(--foreground);
     min-height: 100vh;
+    overscroll-behavior-y: contain;
   }
 
   code, pre, .font-mono {

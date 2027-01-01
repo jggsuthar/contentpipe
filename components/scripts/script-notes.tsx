@@ -1397,7 +1397,7 @@ export function ScriptNotes({
 
       {/* Unified Scrollable Paper (Rich Text + Synchronized Vector Ink Overlay) */}
       <div
-        className={`relative w-full rounded-xl glass-input overflow-y-auto resize-y ${
+        className={`relative w-full rounded-xl glass-input overflow-y-auto overscroll-contain resize-y ${
           effectivePageWidth === "a4"
             ? "bg-background/85 sm:bg-muted/25 px-0 py-0 sm:px-6 sm:py-5"
             : ""

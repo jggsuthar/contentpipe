@@ -144,12 +144,14 @@ export function AppHeader() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // Do not render authenticated app header on public or error pages
+  // Do not render authenticated app header on public, utility, or error pages
   if (
     pathname === "/" ||
     pathname === "/privacy" ||
     pathname === "/terms" ||
-    pathname === "/unauthorized"
+    pathname === "/unauthorized" ||
+    pathname === "/offline" ||
+    pathname === "/share-target"
   ) {
     return null;
   }

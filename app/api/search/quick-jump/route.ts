@@ -38,11 +38,32 @@ export async function GET(req: NextRequest) {
       allowedContentTypeIds = allSeries
         .filter((s) => {
           const cfg = getRoleConfigForContentType(permissions, s.id);
+          const hasScriptAccess =
+            Boolean(cfg.script_studio?.access) &&
+            cfg.script_studio?.access !== "none";
+          const hasIndexAccess =
+            (Boolean(cfg.index?.content_name) &&
+              cfg.index?.content_name !== "none") ||
+            Object.values(cfg.index?.tasks || {}).some((lvl) => lvl !== "none");
+          const hasContentAccess =
+            Object.values(cfg.content?.folders || {}).some(
+              (lvl) => lvl !== "none"
+            ) ||
+            Boolean(cfg.content?.can_submit) ||
+            Boolean(
+              cfg.content?.submission?.can_submit ||
+                cfg.content?.submission?.can_view_own ||
+                cfg.content?.submission?.can_view_others
+            );
+          const hasResponsibility = Boolean(
+            cfg.responsibilities?.scripting?.enabled ||
+              cfg.responsibilities?.content_submission?.enabled
+          );
           return (
-            cfg.script_studio?.access !== "none" ||
-            cfg.content_studio?.raw_footage !== "none" ||
-            cfg.content_studio?.submissions !== "none" ||
-            cfg.index?.access !== "none"
+            hasScriptAccess ||
+            hasIndexAccess ||
+            hasContentAccess ||
+            hasResponsibility
           );
         })
         .map((s) => s.id);
@@ -92,7 +113,6 @@ export async function GET(req: NextRequest) {
           select: {
             id: true,
             name: true,
-            slug: true,
             brand: { select: { id: true, name: true, slug: true, color: true } },
           },
         },
